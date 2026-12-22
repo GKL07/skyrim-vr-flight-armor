@@ -1,0 +1,11 @@
+build/
+out/
+dist/
+extern/
+*.zip
+*.pdb
+*.log
+__pycache__/
+*.pyc
+.vs/
+.vscode/

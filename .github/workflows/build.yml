@@ -1,0 +1,163 @@
+name: Build MO2 Package
+
+on:
+  push:
+    branches:
+      - main
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  COMMONLIB_TAG: v22.2.0
+  VCPKG_BASELINE: 00c5775211f45cd08b37fce0484b4cb940e422ab
+
+jobs:
+  build-mo2-zip:
+    name: Build Skyrim VR SKSE Plugin + MO2 ZIP
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout CommonLibSSE-NG (${{ env.COMMONLIB_TAG }})
+        uses: actions/checkout@v4
+        with:
+          repository: alandtse/CommonLibSSE-NG
+          ref: ${{ env.COMMONLIB_TAG }}
+          path: extern/CommonLibSSE-NG
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Generate and validate SkyrimVRFlightArmor.esp
+        shell: pwsh
+        run: |
+          python tools/generate_esp.py -o dist/stage/SkyrimVRFlightArmor.esp
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Ensure vcpkg contains required baseline commit
+        shell: pwsh
+        run: |
+          $vcpkg = $env:VCPKG_ROOT
+          if (-not $vcpkg -or -not (Test-Path "$vcpkg/scripts/buildsystems/vcpkg.cmake")) {
+            Write-Error "VCPKG_ROOT not found on runner"
+            exit 1
+          }
+          git -C $vcpkg cat-file -e "$($env:VCPKG_BASELINE)^{commit}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Fetching vcpkg baseline $($env:VCPKG_BASELINE)..."
+            git -C $vcpkg fetch --depth=1 origin $env:VCPKG_BASELINE
+            if ($LASTEXITCODE -ne 0) {
+              git -C $vcpkg fetch origin master
+            }
+          }
+
+      - name: Download and verify CommonLibSSE-NG prebuilt MSVC bundle
+        id: prebuilt
+        shell: pwsh
+        run: |
+          $tag = $env:COMMONLIB_TAG
+          $bundleName = "commonlibsse-ng-prebuilt-$tag-all-msvc-cmake"
+          $zipPath = Join-Path $env:RUNNER_TEMP "$bundleName.zip"
+          $shaPath = Join-Path $env:RUNNER_TEMP "$bundleName.zip.sha256"
+          $extractRoot = Join-Path $env:RUNNER_TEMP "commonlib-prebuilt"
+          $baseUrl = "https://github.com/alandtse/CommonLibSSE-NG/releases/download/$tag"
+
+          Invoke-WebRequest -Uri "$baseUrl/$bundleName.zip" -OutFile $zipPath
+          Invoke-WebRequest -Uri "$baseUrl/$bundleName.zip.sha256" -OutFile $shaPath
+
+          $expectedHash = ((Get-Content $shaPath -Raw).Trim() -split '\s+')[0].ToLower()
+          $actualHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          if ($actualHash -ne $expectedHash) {
+            Write-Error "SHA256 mismatch for prebuilt bundle: expected $expectedHash, got $actualHash"
+            exit 1
+          }
+          Write-Host "Verified SHA256: $actualHash"
+
+          if (Test-Path $extractRoot) { Remove-Item -Recurse -Force $extractRoot }
+          Expand-Archive -Path $zipPath -DestinationPath $extractRoot -Force
+
+          $prebuiltDir = Join-Path $extractRoot $bundleName
+          if (-not (Test-Path (Join-Path $prebuiltDir "lib/CommonLibSSE.lib"))) {
+            Write-Error "CommonLibSSE.lib not found under $prebuiltDir"
+            exit 1
+          }
+          "dir=$prebuiltDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Configure and build SkyrimVRFlightArmor.dll
+        shell: pwsh
+        env:
+          PREBUILT_DIR: ${{ steps.prebuilt.outputs.dir }}
+        run: |
+          cmake -S . -B build -G Ninja `
+            --toolchain "$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
+            -DCOMMONLIB_PREBUILT_DIR="$env:PREBUILT_DIR"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          cmake --build build --parallel
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Package MO2-ready ZIP archive
+        id: package
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Path build -Recurse -Filter "SkyrimVRFlightArmor.dll" | Select-Object -First 1
+          if (-not $dll) {
+            Write-Error "SkyrimVRFlightArmor.dll was not produced in build/"
+            exit 1
+          }
+
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v1.0.0-$($env:GITHUB_SHA.Substring(0, 7))" }
+          $zipName = "SkyrimVRFlightArmor-$version-MO2.zip"
+          $zipOut = "dist/$zipName"
+
+          python tools/package_mo2.py `
+            --esp "dist/stage/SkyrimVRFlightArmor.esp" `
+            --dll "$($dll.FullName)" `
+            --ini "data/SKSE/Plugins/SkyrimVRFlightArmor.ini" `
+            --output "$zipOut"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_path=$zipOut" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload MO2 ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SkyrimVRFlightArmor-MO2
+          path: ${{ steps.package.outputs.zip_path }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          ZIP_PATH: ${{ steps.package.outputs.zip_path }}
+        run: |
+          gh release view "$env:TAG" *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "$env:TAG" "$env:ZIP_PATH" `
+              --title "Skyrim VR Flight Armor $env:TAG" `
+              --notes "Ready-to-install Mod Organizer 2 archive for Skyrim VR.`n`n**Install:** Drag and drop the ZIP into MO2, enable the mod and \`SkyrimVRFlightArmor.esp\`, and load your save. \`Flight VR\` and \`Flight VR x2\` are automatically added to your Apparel inventory."
+          } else {
+            gh release upload "$env:TAG" "$env:ZIP_PATH" --clobber
+          }

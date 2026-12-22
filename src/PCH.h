@@ -1,0 +1,19 @@
+#pragma once
+
+#include <SKSE/Impl/PCH.h>
+#include <RE/Skyrim.h>
+#include <SKSE/SKSE.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <string_view>
+
+using namespace std::literals;
+
+namespace logger = SKSE::log;
