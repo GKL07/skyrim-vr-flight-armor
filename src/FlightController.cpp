@@ -34,7 +34,7 @@ namespace FlightArmor
 	{
 		// Verified in CommonLibSSE-NG (src/RE/A/Actor.cpp):
 		// Actor::Update(float) is vtable slot 0x0AD on SE/AE and 0x0AF on Skyrim VR.
-		const std::size_t updateIndex = REL::Relocate<std::size_t>(0x0AD, 0x0AD, 0x0AF);
+		const std::size_t               updateIndex = REL::Relocate<std::size_t>(0x0AD, 0x0AD, 0x0AF);
 		REL::Relocation<std::uintptr_t> playerVtbl{ RE::PlayerCharacter::VTABLE[0] };
 		origPlayerUpdate_ = playerVtbl.write_vfunc(updateIndex, PlayerUpdateHook);
 
@@ -83,8 +83,11 @@ namespace FlightArmor
 		sprintExhausted_ = false;
 		equippedTier_ = EquippedTier::kNone;
 		savedGravity_ = 1.0f;
-		resyncTimer_ = 0.0f;
 		currentVelocity_ = { 0.0f, 0.0f, 0.0f };
+		perfWindowSec_ = 0.0f;
+		perfSamples_ = 0;
+		perfTotalUs_ = 0.0;
+		perfMaxUs_ = 0.0;
 	}
 
 	void FlightController::OnPostLoadOrNewGame()
@@ -97,7 +100,7 @@ namespace FlightArmor
 		if (Config::Get().autoGrantItems) {
 			EnsurePlayerHasFlightItems(player);
 		}
-		RefreshEquippedState(player);
+		RefreshEquippedStateNoAlloc(player);
 	}
 
 	void FlightController::EnsurePlayerHasFlightItems(RE::PlayerCharacter* a_player)
@@ -105,27 +108,46 @@ namespace FlightArmor
 		const auto normalId = normalRing_->GetFormID();
 		const auto fastId = fastRing_->GetFormID();
 
-		const auto counts = a_player->GetInventoryCounts([normalId, fastId](RE::TESBoundObject& a_obj) {
-			const auto fid = a_obj.GetFormID();
-			return fid == normalId || fid == fastId;
-		});
+		bool hasNormal = false;
+		bool hasFast = false;
 
-		const auto getCount = [&counts](RE::TESObjectARMO* a_form) -> std::int32_t {
-			const auto it = counts.find(a_form);
-			return (it != counts.end()) ? it->second : 0;
-		};
+		if (auto* invChanges = a_player->GetInventoryChanges(true); invChanges && invChanges->entryList) {
+			for (const auto* entry : *invChanges->entryList) {
+				if (!entry || !entry->object || entry->countDelta <= 0) {
+					continue;
+				}
+				const auto fid = entry->object->GetFormID();
+				if (fid == normalId) {
+					hasNormal = true;
+				} else if (fid == fastId) {
+					hasFast = true;
+				}
+				if (hasNormal && hasFast) {
+					break;
+				}
+			}
+		} else {
+			const auto counts = a_player->GetInventoryCounts([normalId, fastId](RE::TESBoundObject& a_obj) {
+				const auto fid = a_obj.GetFormID();
+				return fid == normalId || fid == fastId;
+			});
+			const auto itNormal = counts.find(normalRing_);
+			const auto itFast = counts.find(fastRing_);
+			hasNormal = (itNormal != counts.end() && itNormal->second > 0);
+			hasFast = (itFast != counts.end() && itFast->second > 0);
+		}
 
-		if (getCount(normalRing_) <= 0) {
+		if (!hasNormal) {
 			a_player->AddObjectToContainer(normalRing_, nullptr, 1, nullptr);
 			logger::info("Granted '{}' to player inventory.", normalRing_->GetName());
 		}
-		if (getCount(fastRing_) <= 0) {
+		if (!hasFast) {
 			a_player->AddObjectToContainer(fastRing_, nullptr, 1, nullptr);
 			logger::info("Granted '{}' to player inventory.", fastRing_->GetName());
 		}
 	}
 
-	void FlightController::RefreshEquippedState(RE::PlayerCharacter* a_player)
+	void FlightController::RefreshEquippedStateNoAlloc(RE::PlayerCharacter* a_player)
 	{
 		if (!a_player || !normalRing_ || !fastRing_) {
 			equippedTier_ = EquippedTier::kNone;
@@ -135,28 +157,26 @@ namespace FlightArmor
 		const auto normalId = normalRing_->GetFormID();
 		const auto fastId = fastRing_->GetFormID();
 
-		const auto inv = a_player->GetInventory([normalId, fastId](RE::TESBoundObject& a_obj) {
-			const auto fid = a_obj.GetFormID();
-			return fid == normalId || fid == fastId;
-		});
-
+		// Walk InventoryChanges directly with zero heap allocations or ExtraDataList copies.
 		EquippedTier detected = EquippedTier::kNone;
-		for (const auto& [item, invData] : inv) {
-			const auto& [count, entry] = invData;
-			if (count > 0 && entry && entry->IsWorn()) {
-				const auto fid = item->GetFormID();
-				if (fid == fastId) {
+		if (auto* invChanges = a_player->GetInventoryChanges(true); invChanges && invChanges->entryList) {
+			for (const auto* entry : *invChanges->entryList) {
+				if (!entry || !entry->object || entry->countDelta <= 0) {
+					continue;
+				}
+				const auto fid = entry->object->GetFormID();
+				if (fid == fastId && entry->IsWorn()) {
 					detected = EquippedTier::kFast;
 					break;
 				}
-				if (fid == normalId) {
+				if (fid == normalId && entry->IsWorn()) {
 					detected = EquippedTier::kNormal;
 				}
 			}
 		}
 
 		if (detected != equippedTier_ && Config::Get().debugLogging) {
-			logger::info("Equipped flight tier synced -> {}", static_cast<int>(detected));
+			logger::info("Equipped flight tier synced on load -> {}", static_cast<int>(detected));
 		}
 		equippedTier_ = detected;
 	}
@@ -202,13 +222,17 @@ namespace FlightArmor
 
 	bool FlightController::CanFlyNow(RE::PlayerCharacter* a_player)
 	{
-		if (!a_player || a_player->IsDead() || a_player->IsOnMount() ||
-		    a_player->IsInKillMove() || a_player->IsInRagdollState()) {
+		if (!a_player || a_player->IsInKillMove()) {
 			return false;
 		}
 
+		// Pure lock-free ActorState bitfield checks (no ExtraDataList RW lock or engine calls).
+		// SIT_SLEEP_STATE::kNormal excludes both furniture sitting/sleeping and mounted riding
+		// (kRidingMount == kIsSitting), and KNOCK_STATE_ENUM::kNormal excludes ragdoll/knockdown.
 		if (const auto* actorState = a_player->AsActorState()) {
-			if (actorState->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+			if (actorState->GetLifeState() != RE::ACTOR_LIFE_STATE::kAlive ||
+			    actorState->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal ||
+			    actorState->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal) {
 				return false;
 			}
 		}
@@ -236,7 +260,7 @@ namespace FlightArmor
 				a_outForward = SafeNormalize(rot.GetVectorY(), { 0.0f, 1.0f, 0.0f });
 
 				// Flatten strafe right onto the horizontal plane so head roll doesn't drift vertically.
-				const auto rawRight = rot.GetVectorX();
+				const auto         rawRight = rot.GetVectorX();
 				const RE::NiPoint3 horizRight{ rawRight.x, rawRight.y, 0.0f };
 				if (horizRight.x * horizRight.x + horizRight.y * horizRight.y > 1e-4f) {
 					a_outRight = SafeNormalize(horizRight, { 1.0f, 0.0f, 0.0f });
@@ -275,16 +299,83 @@ namespace FlightArmor
 		}
 	}
 
-	void FlightController::PlayerUpdateHook(RE::PlayerCharacter* a_player, float a_delta)
+	void FlightController::RecordPerfSample(double a_elapsedUs, float a_dt)
 	{
-		origPlayerUpdate_(a_player, a_delta);
+		perfTotalUs_ += a_elapsedUs;
+		if (a_elapsedUs > perfMaxUs_) {
+			perfMaxUs_ = a_elapsedUs;
+		}
+		++perfSamples_;
+		perfWindowSec_ += a_dt;
 
-		if (a_player) {
-			FlightController::Get().OnPlayerUpdate(a_player, a_delta);
+		if (perfWindowSec_ >= 5.0f && perfSamples_ > 0) {
+			logger::info(
+				"[perf] hook avg={:.2f} us, max={:.2f} us over {} frames (flying={})",
+				perfTotalUs_ / static_cast<double>(perfSamples_),
+				perfMaxUs_,
+				perfSamples_,
+				wasFlying_);
+			perfWindowSec_ = 0.0f;
+			perfSamples_ = 0;
+			perfTotalUs_ = 0.0;
+			perfMaxUs_ = 0.0;
 		}
 	}
 
-	void FlightController::OnPlayerUpdate(RE::PlayerCharacter* a_player, float a_delta)
+	void FlightController::PlayerUpdateHook(RE::PlayerCharacter* a_player, float a_delta)
+	{
+		auto& self = FlightController::Get();
+
+		// Ultra-fast idle path: when neither ring is worn and we aren't exiting flight,
+		// do zero extra work around PlayerCharacter::Update.
+		if (!a_player || (self.equippedTier_ == EquippedTier::kNone && !self.wasFlying_)) {
+			origPlayerUpdate_(a_player, a_delta);
+			return;
+		}
+
+		const bool profile = Config::Get().debugLogging;
+		using Clock = std::chrono::steady_clock;
+		Clock::time_point t0{};
+		Clock::time_point t1{};
+
+		if (profile) {
+			t0 = Clock::now();
+		}
+		self.OnPrePlayerUpdate(a_player);
+		if (profile) {
+			t1 = Clock::now();
+		}
+
+		origPlayerUpdate_(a_player, a_delta);
+
+		if (profile) {
+			const auto t2 = Clock::now();
+			self.OnPostPlayerUpdate(a_player, a_delta);
+			const auto   t3 = Clock::now();
+			const double us =
+				std::chrono::duration<double, std::micro>((t1 - t0) + (t3 - t2)).count();
+			self.RecordPerfSample(us, std::clamp(a_delta, 0.0001f, 0.1f));
+		} else {
+			self.OnPostPlayerUpdate(a_player, a_delta);
+		}
+	}
+
+	void FlightController::OnPrePlayerUpdate(RE::PlayerCharacter* a_player)
+	{
+		// Keep gravity and fall tracking zeroed *before* PlayerCharacter::Update runs so the
+		// engine doesn't inject a 1-frame downward gravity dip (reduces vertical view bobbing).
+		if (!wasFlying_ || equippedTier_ == EquippedTier::kNone) {
+			return;
+		}
+
+		if (auto* controller = a_player->GetCharController()) {
+			controller->gravity = 0.0f;
+			controller->fallTime = 0.0f;
+			controller->fallStartHeight = a_player->GetPositionZ();
+		}
+	}
+
+	void FlightController::OnPostPlayerUpdate(RE::PlayerCharacter* a_player, float a_delta)
 	{
 		if (!normalRing_ || !fastRing_) {
 			return;
@@ -295,15 +386,6 @@ namespace FlightArmor
 			return;
 		}
 
-		const float dt = std::clamp(a_delta, 0.0001f, 0.1f);
-
-		// Periodically reconcile equipped state in case another mod equips/unequips without firing TESEquipEvent.
-		resyncTimer_ += dt;
-		if (resyncTimer_ >= 1.0f) {
-			resyncTimer_ = 0.0f;
-			RefreshEquippedState(a_player);
-		}
-
 		if (equippedTier_ == EquippedTier::kNone || !CanFlyNow(a_player)) {
 			if (wasFlying_) {
 				ExitFlight(a_player, controller);
@@ -311,6 +393,7 @@ namespace FlightArmor
 			return;
 		}
 
+		const float dt = std::clamp(a_delta, 0.0001f, 0.1f);
 		const auto& cfg = Config::Get();
 
 		if (!wasFlying_) {
@@ -321,7 +404,10 @@ namespace FlightArmor
 			wasFlying_ = true;
 
 			if (cfg.debugLogging) {
-				logger::info("Entered flight (tier={}, savedGravity={:.2f}).", static_cast<int>(equippedTier_), savedGravity_);
+				logger::info(
+					"Entered flight (tier={}, savedGravity={:.2f}).",
+					static_cast<int>(equippedTier_),
+					savedGravity_);
 			}
 		}
 
@@ -376,10 +462,11 @@ namespace FlightArmor
 			speed *= cfg.fastRingMultiplier;
 		}
 
-		// IsSneaking() covers thumbstick sneak, button sneak, and physical VR crouching (vanilla & VRIK).
-		const bool isCrouching = a_player->IsSneaking();
-		const bool engineSprinting = a_player->AsActorState() && a_player->AsActorState()->IsSprinting();
-		const bool sprintHeld = controls && controls->sprintHandler && controls->sprintHandler->heldStateActive;
+		// Lock-free ActorState bitfield checks (covers thumbstick, button, and physical VR crouch).
+		const auto* actorState = a_player->AsActorState();
+		const bool  isCrouching = actorState && actorState->IsSneaking() && !actorState->IsSwimming();
+		const bool  engineSprinting = actorState && actorState->IsSprinting();
+		const bool  sprintHeld = controls && controls->sprintHandler && controls->sprintHandler->heldStateActive;
 
 		if (isCrouching) {
 			speed *= cfg.crouchSpeedMultiplier;
@@ -416,7 +503,8 @@ namespace FlightArmor
 			}
 		}
 
-		if (!sprintHeld && !engineSprinting) {
+		// Only poll stamina when actually recovering from sprint exhaustion.
+		if (sprintExhausted_ && !sprintHeld && !engineSprinting) {
 			if (const auto* avOwner = a_player->AsActorValueOwner()) {
 				if (avOwner->GetActorValue(RE::ActorValue::kStamina) >= cfg.sprintMinStaminaToStart) {
 					sprintExhausted_ = false;
