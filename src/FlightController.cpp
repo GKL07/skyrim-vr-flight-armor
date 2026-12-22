@@ -213,7 +213,7 @@ namespace FlightArmor
 			}
 		}
 
-		if (const auto* ui = RE::UI::GetSingleton()) {
+		if (auto* ui = RE::UI::GetSingleton()) {
 			if (ui->GameIsPaused() || ui->IsApplicationMenuOpen() ||
 			    ui->IsItemMenuOpen() || ui->IsModalMenuOpen()) {
 				return false;
