@@ -51,19 +51,23 @@ jobs:
       - name: Ensure vcpkg contains required baseline commit
         shell: pwsh
         run: |
-          $vcpkg = $env:VCPKG_ROOT
-          if (-not $vcpkg -or -not (Test-Path "$vcpkg/scripts/buildsystems/vcpkg.cmake")) {
-            Write-Error "VCPKG_ROOT not found on runner"
-            exit 1
+          $vcpkg = "C:\vcpkg"
+          if (-not (Test-Path "$vcpkg\.git")) {
+            Write-Host "Bootstrapping git-backed vcpkg in $env:RUNNER_TEMP\vcpkg..."
+            $vcpkg = Join-Path $env:RUNNER_TEMP "vcpkg"
+            git clone --filter=blob:none https://github.com/microsoft/vcpkg.git $vcpkg
+            & "$vcpkg\bootstrap-vcpkg.bat" -disableMetrics
           }
           git -C $vcpkg cat-file -e "$($env:VCPKG_BASELINE)^{commit}" 2>$null
           if ($LASTEXITCODE -ne 0) {
             Write-Host "Fetching vcpkg baseline $($env:VCPKG_BASELINE)..."
-            git -C $vcpkg fetch --depth=1 origin $env:VCPKG_BASELINE
+            git -C $vcpkg fetch origin $env:VCPKG_BASELINE
             if ($LASTEXITCODE -ne 0) {
               git -C $vcpkg fetch origin master
             }
           }
+          "VCPKG_ROOT=$vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using VCPKG_ROOT=$vcpkg"
 
       - name: Download and verify CommonLibSSE-NG prebuilt MSVC bundle
         id: prebuilt
