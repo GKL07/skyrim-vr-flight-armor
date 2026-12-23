@@ -476,27 +476,33 @@ namespace FlightArmor
 				speed *= cfg.sprintSpeedMultiplier;
 				sprintExhausted_ = false;
 			} else if (sprintHeld) {
-				// Skyrim often blocks native sprinting while airborne; apply sprint boost
-				// with normal stamina drain and vanilla-like recovery threshold.
-				auto*       avOwner = a_player->AsActorValueOwner();
-				const float stamina = avOwner ? avOwner->GetActorValue(RE::ActorValue::kStamina) : 0.0f;
-
-				if (sprintExhausted_ && stamina >= cfg.sprintMinStaminaToStart) {
-					sprintExhausted_ = false;
-				}
-
-				if (!sprintExhausted_ && stamina > 0.5f) {
+				if (RE::PlayerCharacter::IsGodMode()) {
+					// In God Mode (tgm), sprint freely without draining or requiring stamina.
 					speed *= cfg.sprintSpeedMultiplier;
-					if (avOwner && cfg.sprintStaminaDrainPerSec > 0.0f) {
-						const float drain = std::min(stamina, cfg.sprintStaminaDrainPerSec * dt);
-						if (drain > 0.0f) {
-							avOwner->ModActorValue(
-								RE::ACTOR_VALUE_MODIFIER::kDamage,
-								RE::ActorValue::kStamina,
-								-drain);
-						}
-						if (stamina - drain <= 0.5f) {
-							sprintExhausted_ = true;
+					sprintExhausted_ = false;
+				} else {
+					// Skyrim often blocks native sprinting while airborne; apply sprint boost
+					// with normal stamina drain and vanilla-like recovery threshold.
+					auto*       avOwner = a_player->AsActorValueOwner();
+					const float stamina = avOwner ? avOwner->GetActorValue(RE::ActorValue::kStamina) : 0.0f;
+
+					if (sprintExhausted_ && stamina >= cfg.sprintMinStaminaToStart) {
+						sprintExhausted_ = false;
+					}
+
+					if (!sprintExhausted_ && stamina > 0.5f) {
+						speed *= cfg.sprintSpeedMultiplier;
+						if (avOwner && cfg.sprintStaminaDrainPerSec > 0.0f) {
+							const float drain = std::min(stamina, cfg.sprintStaminaDrainPerSec * dt);
+							if (drain > 0.0f) {
+								avOwner->ModActorValue(
+									RE::ACTOR_VALUE_MODIFIER::kDamage,
+									RE::ActorValue::kStamina,
+									-drain);
+							}
+							if (stamina - drain <= 0.5f) {
+								sprintExhausted_ = true;
+							}
 						}
 					}
 				}
