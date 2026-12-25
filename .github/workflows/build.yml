@@ -106,16 +106,33 @@ jobs:
         env:
           PREBUILT_DIR: ${{ steps.prebuilt.outputs.dir }}
         run: |
+          function Report-BuildErrors($log) {
+            $errors = Select-String -Path $log -Pattern 'CMake Error|error [A-Z]+[0-9]+:|^error:|^FAILED:'
+            if ($errors) {
+              $errors | Select-Object -First 12 | ForEach-Object { Write-Output "::error::$($_.Line)" }
+            } else {
+              Get-Content $log -Tail 8 | ForEach-Object { Write-Output "::error::$_" }
+            }
+          }
+
+          $configureLog = Join-Path $env:RUNNER_TEMP "flight-armor-configure.log"
           cmake -S . -B build -G Ninja `
             --toolchain "$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
-            -DCOMMONLIB_PREBUILT_DIR="$env:PREBUILT_DIR"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+            -DCOMMONLIB_PREBUILT_DIR="$env:PREBUILT_DIR" 2>&1 | Tee-Object -FilePath $configureLog
+          if ($LASTEXITCODE -ne 0) {
+            Report-BuildErrors $configureLog
+            exit 1
+          }
 
-          cmake --build build --parallel
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $buildLog = Join-Path $env:RUNNER_TEMP "flight-armor-build.log"
+          cmake --build build --parallel 2>&1 | Tee-Object -FilePath $buildLog
+          if ($LASTEXITCODE -ne 0) {
+            Report-BuildErrors $buildLog
+            exit 1
+          }
 
       - name: Package MO2-ready ZIP archive
         id: package
