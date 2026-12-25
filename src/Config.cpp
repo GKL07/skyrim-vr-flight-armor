@@ -119,13 +119,16 @@ namespace FlightArmor
 		}
 
 		logger::info(
-			"Loaded config from '{}': baseSpeed={:.2f}, fastMult={:.2f}, crouchMult={:.2f}, sprintMult={:.2f}, sprintDrain={:.1f}/s, autoGrant={}",
+			"Loaded config from '{}': baseSpeed={:.2f}, fastMult={:.2f}, crouchMult={:.2f}, sprintMult={:.2f}, sprintDrain={:.1f}/s, autoGrant={}, speedVisuals={}, impactDamage={}, boostEffectsVolume={:.2f}",
 			a_path.string(),
 			baseSpeed,
 			fastRingMultiplier,
 			crouchSpeedMultiplier,
 			sprintSpeedMultiplier,
 			sprintStaminaDrainPerSec,
-			autoGrantItems);
+			autoGrantItems,
+			speedVisuals,
+			impactDamage,
+			boostEffectsVolume);
 	}
 }

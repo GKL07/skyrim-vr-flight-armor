@@ -79,7 +79,7 @@ namespace FlightArmor
 		sprintExhausted_ = false;
 		boostSprinting_ = false;
 		FlightAudio::Reset();
-		effects_ = {};
+		effects_.Reset();
 		equippedTier_ = EquippedTier::kNone;
 		savedGravity_ = 1.0f;
 		currentVelocity_ = { 0.0f, 0.0f, 0.0f };
@@ -119,8 +119,10 @@ namespace FlightArmor
 	{
 		if (equippedTier_ == EquippedTier::kBoost && a_tier != EquippedTier::kBoost) {
 			FlightAudio::Reset();
-			effects_.ResetMotion();
+			effects_.Reset();
 			boostSprinting_ = false;
+		} else if (equippedTier_ != EquippedTier::kBoost && a_tier == EquippedTier::kBoost) {
+			logger::info("Flight x5 active.");
 		}
 		equippedTier_ = a_tier;
 	}
@@ -271,7 +273,7 @@ namespace FlightArmor
 		sprintExhausted_ = false;
 		boostSprinting_ = false;
 		FlightAudio::StopWind();
-		effects_.ResetMotion();
+		effects_.Reset();
 		wasFlying_ = false;
 
 		if (Config::Get().debugLogging) {
@@ -361,7 +363,7 @@ namespace FlightArmor
 		if (!controller) {
 			boostSprinting_ = false;
 			FlightAudio::StopWind();
-			effects_.ResetMotion();
+			effects_.Reset();
 			return;
 		}
 
@@ -535,15 +537,16 @@ namespace FlightArmor
 			const bool boosting = moving && isSprinting;
 			if (moving) {
 				const auto direction = SafeNormalize(moveDir, forward);
+				const auto flightDirection = SafeNormalize(currentVelocity_, direction);
 				const float airspeed = currentVelocity_.Length();
 				if (boosting && !boostSprinting_) {
-					effects_.PlaySonicBoom(*a_player, direction);
+					effects_.PlaySonicBoom(flightDirection);
 				}
 				FlightAudio::UpdateWind(airspeed / (cfg.baseSpeed * kBoostCruise), boosting);
-				effects_.Update(*a_player, *controller, direction, airspeed, boosting, dt);
+				effects_.Update(*a_player, *controller, flightDirection, airspeed, boosting, dt);
 			} else {
 				FlightAudio::StopWind();
-				effects_.ResetMotion();
+				effects_.UpdateIdle(*a_player, dt);
 			}
 			boostSprinting_ = boosting;
 		}

@@ -3,8 +3,11 @@
 #include "Config.h"
 #include "FlightAudio.h"
 
-#include <RE/B/BSTempEffectParticle.h>
+#include <RE/B/bhkCharProxyController.h>
 #include <RE/B/bhkWorld.h>
+#include <RE/H/hkpCharacterProxy.h>
+#include <RE/H/hkpRootCdPoint.h>
+#include <RE/H/hkpShapePhantom.h>
 #include <RE/H/hkpWorld.h>
 #include <RE/H/hkpWorldRayCastInput.h>
 #include <RE/H/hkpWorldRayCastOutput.h>
@@ -14,9 +17,6 @@ namespace FlightArmor
 {
 	namespace
 	{
-		constexpr char kWindMesh[]{ "SkyrimVRFlightArmor/Wind.nif" };
-		constexpr char kWaveMesh[]{ "SkyrimVRFlightArmor/Shockwave.nif" };
-		constexpr std::uint32_t kWorldEffectFlags = 7;
 		constexpr float kBlastRadius = 240.0f;
 
 		// Public SKSE messaging ABI of Dismembering Framework API 1.0.2.
@@ -52,28 +52,11 @@ namespace FlightArmor
 			RE::ActorHandle target;
 		};
 
-		RE::NiPoint3 GetNormal(const RE::hkVector4& a_normal)
+		RE::NiPoint3 FromHavok(const RE::hkVector4& a_vector)
 		{
 			alignas(16) float components[4]{};
-			_mm_store_ps(components, a_normal.quad);
+			_mm_store_ps(components, a_vector.quad);
 			return { components[0], components[1], components[2] };
-		}
-
-		RE::NiMatrix3 OrientEffect(const RE::NiPoint3& a_forward)
-		{
-			const RE::NiPoint3 up = std::abs(a_forward.z) > 0.95f ?
-			                            RE::NiPoint3{ 0.0f, 1.0f, 0.0f } :
-			                            RE::NiPoint3{ 0.0f, 0.0f, 1.0f };
-			const auto right = a_forward.UnitCross(up);
-			return RE::NiMatrix3{ right, a_forward, right.Cross(a_forward) }.Transpose();
-		}
-
-		void SpawnEffect(
-			RE::TESObjectCELL& a_cell, const char* a_mesh, const RE::NiPoint3& a_position,
-			const RE::NiPoint3& a_direction, float a_scale, float a_lifetime)
-		{
-			RE::BSTempEffectParticle::Spawn(
-				&a_cell, a_lifetime, a_mesh, OrientEffect(a_direction), a_position, a_scale, kWorldEffectFlags, nullptr);
 		}
 
 		bool IsWall(RE::COL_LAYER a_layer)
@@ -85,6 +68,7 @@ namespace FlightArmor
 			case RE::COL_LAYER::kTrees:
 			case RE::COL_LAYER::kGround:
 			case RE::COL_LAYER::kTransparent:
+			case RE::COL_LAYER::kCollisionBox:
 			case RE::COL_LAYER::kInvisibleWall:
 				return true;
 			default:
@@ -92,55 +76,88 @@ namespace FlightArmor
 			}
 		}
 
-		std::optional<Impact> FindImpact(
-			RE::PlayerCharacter& a_player, RE::bhkCharacterController& a_controller, const RE::NiPoint3& a_start,
-			const RE::NiPoint3& a_end, const RE::NiPoint3& a_direction, float a_worldScale)
+		std::optional<Impact> MakeImpact(
+			RE::PlayerCharacter& a_player, const RE::hkpCollidable& a_hit, const RE::NiPoint3& a_position,
+			const RE::NiPoint3& a_normal, const RE::NiPoint3& a_direction)
 		{
-			auto* world = a_controller.GetHavokWorld();
-			if (!world) {
+			if (a_normal.Dot(a_direction) >= -0.57f) {
 				return std::nullopt;
 			}
-
-			RE::BSReadLockGuard lock(world->worldLock);
-			auto* havok = world->GetWorld1();
-			if (!havok) {
-				return std::nullopt;
-			}
-
-			const auto start = a_start * a_worldScale;
-			const auto end = a_end * a_worldScale;
-			RE::hkpWorldRayCastInput input{};
-			input.from = { start.x, start.y, start.z, 0.0f };
-			input.to = { end.x, end.y, end.z, 0.0f };
-			input.filterInfo.SetCollisionLayer(RE::COL_LAYER::kSpell);
-			input.enableShapeCollectionFilter = true;
-
-			RE::hkpWorldRayCastOutput hit{};
-			havok->CastRay(input, hit);
-			if (!hit.HasHit() || hit.hitFraction < 0.0f || hit.hitFraction >= 1.0f) {
-				return std::nullopt;
-			}
-			const auto normal = GetNormal(hit.normal);
-			if (normal.Dot(a_direction) > -0.68f) {
-				return std::nullopt;
-			}
-
-			const auto layer = hit.rootCollidable->GetCollisionLayer();
+			const auto layer = a_hit.GetCollisionLayer();
 			const bool actorLayer = layer == RE::COL_LAYER::kBiped || layer == RE::COL_LAYER::kCharController ||
 			                        layer == RE::COL_LAYER::kBipedNoCC;
 			RE::ActorHandle actorHandle;
 			if (actorLayer) {
-				auto* ref = RE::TESHavokUtilities::FindCollidableRef(*hit.rootCollidable);
+				auto* ref = RE::TESHavokUtilities::FindCollidableRef(a_hit);
 				auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
 				if (!actor || actor == &a_player || actor->IsDead()) {
 					return std::nullopt;
 				}
 				actorHandle = actor->GetHandle();
-			} else if (!IsWall(layer) || normal.z > 0.72f) {
+			} else if (!IsWall(layer) || std::abs(a_normal.z) > 0.75f) {
 				return std::nullopt;
 			}
 
-			return Impact{ a_start + (a_end - a_start) * hit.hitFraction, normal, actorHandle };
+			return Impact{ a_position, a_normal, actorHandle };
+		}
+
+		std::optional<Impact> FindImpact(
+			RE::PlayerCharacter& a_player, RE::bhkCharacterController& a_controller, const RE::NiPoint3& a_position,
+			const RE::NiPoint3& a_direction, float a_worldScale, bool a_testRays)
+		{
+			auto* world = a_controller.GetHavokWorld();
+			if (!world) {
+				return std::nullopt;
+			}
+			RE::BSReadLockGuard lock(world->worldLock);
+
+			// Inspect the capsule contacts the VR controller actually used to resolve motion.
+			auto* proxyController = skyrim_cast<RE::bhkCharProxyController*>(&a_controller);
+			auto* proxy = proxyController ? proxyController->GetCharacterProxy() : nullptr;
+			if (proxy && proxy->shapePhantom) {
+				const auto* self = proxy->shapePhantom->GetCollidable();
+				for (const auto& point : proxy->manifold) {
+					const bool selfIsA = point.rootCollidableA == self;
+					const auto* other = selfIsA ? point.rootCollidableB : point.rootCollidableA;
+					if (!other || (!selfIsA && point.rootCollidableB != self)) {
+						continue;
+					}
+					const auto up = FromHavok(point.contact.separatingNormal);
+					const auto normal = selfIsA ? up : -up;
+					const auto position = FromHavok(point.contact.position) / a_worldScale;
+					if ((position - a_position).SqrLength() <= 150.0f * 150.0f) {
+						if (auto impact = MakeImpact(a_player, *other, position, normal, a_direction)) {
+							return impact;
+						}
+					}
+				}
+			}
+
+			auto* havok = a_testRays ? world->GetWorld1() : nullptr;
+			if (!havok) {
+				return std::nullopt;
+			}
+
+			// A short fallback probe covers controllers without a contact manifold.
+			const float reach = std::clamp(a_controller.radius / a_worldScale + 8.0f, 27.0f, 42.0f);
+			for (const float height : { 64.0f, 35.0f, 92.0f }) {
+				const auto start = a_position + RE::NiPoint3{ 0.0f, 0.0f, height };
+				const auto end = start + a_direction * reach;
+				RE::hkpWorldRayCastInput input{};
+				input.from = RE::hkVector4(start * a_worldScale);
+				input.to = RE::hkVector4(end * a_worldScale);
+				input.filterInfo.SetCollisionLayer(RE::COL_LAYER::kSpell);
+				input.enableShapeCollectionFilter = true;
+				RE::hkpWorldRayCastOutput hit{};
+				havok->CastRay(input, hit);
+				if (hit.HasHit() && hit.hitFraction >= 0.0f && hit.hitFraction < 1.0f) {
+					if (auto impact = MakeImpact(a_player, *hit.rootCollidable,
+							start + (end - start) * hit.hitFraction, FromHavok(hit.normal), a_direction)) {
+						return impact;
+					}
+				}
+			}
+			return std::nullopt;
 		}
 
 		bool CanDamage(RE::Actor& a_target, const RE::PlayerCharacter& a_player)
@@ -251,16 +268,33 @@ namespace FlightArmor
 	void FlightEffects::ResetMotion()
 	{
 		previousCell_ = 0;
-		previousVelocity_ = {};
-		windDelay_ = 0.0f;
+		recentVelocity_ = {};
+		sampleTime_ = 0.0f;
 	}
 
-	void FlightEffects::PlaySonicBoom(RE::PlayerCharacter& a_player, const RE::NiPoint3& a_direction) const
+	void FlightEffects::Reset()
 	{
+		ResetMotion();
+		impactLatched_ = false;
+		impactCooldown_ = 0.0f;
+		visuals_.Reset();
+	}
+
+	void FlightEffects::UpdateIdle(RE::PlayerCharacter& a_player, float a_dt)
+	{
+		ResetMotion();
+		impactCooldown_ = std::max(0.0f, impactCooldown_ - a_dt);
+		if (Config::Get().speedVisuals) {
+			visuals_.Update(a_player, 0.0f, false, a_dt);
+		}
+	}
+
+	void FlightEffects::PlaySonicBoom(const RE::NiPoint3& a_direction)
+	{
+		logger::info("Flight x5 sonic boost engaged.");
 		FlightAudio::PlaySonicBoom();
-		if (auto* cell = a_player.GetParentCell(); cell && Config::Get().speedVisuals) {
-			const auto chest = a_player.GetPosition() + RE::NiPoint3{ 0.0f, 0.0f, 95.0f };
-			SpawnEffect(*cell, kWaveMesh, chest + a_direction * 245.0f, a_direction, 1.35f, 0.42f);
+		if (Config::Get().speedVisuals) {
+			visuals_.StartSonicBoom(a_direction);
 		}
 	}
 
@@ -270,61 +304,68 @@ namespace FlightArmor
 	{
 		const auto& cfg = Config::Get();
 		auto* cell = a_player.GetParentCell();
-		if (!cell || (!cfg.speedVisuals && !cfg.impactDamage)) {
-			ResetMotion();
-			return;
-		}
-
-		const auto position = a_player.GetPosition();
-		const auto cellID = cell->GetFormID();
-		const auto lastPosition = previousPosition_;
-		const bool sameCell = previousCell_ == cellID;
-		previousPosition_ = position;
-		previousCell_ = cellID;
 		impactCooldown_ = std::max(0.0f, impactCooldown_ - a_dt);
-		const float scale = RE::bhkWorld::GetWorldScale();
-		if (scale <= 0.0f) {
-			return;
-		}
 
-		const auto travel = position - lastPosition;
-		const float maxTravel = std::max(70.0f, 2.0f * a_commandSpeed * a_dt / scale + 22.0f);
-		if (!sameCell || travel.SqrLength() > maxTravel * maxTravel) {
-			previousVelocity_ = {};
-			return;
-		}
+		if (cfg.impactDamage && cell) {
+			const float worldScale = RE::bhkWorld::GetWorldScale();
+			RE::hkVector4 physicsPosition;
+			a_controller.GetPositionImpl(physicsPosition, true);
+			const auto position = FromHavok(physicsPosition);
+			const auto cellID = cell->GetFormID();
+			const auto travel = position - physicsPosition_;
 
-		const float approachSpeed = previousVelocity_.Dot(a_direction);
-		previousVelocity_ = travel * (scale / a_dt);
-		const float travelSpeed = previousVelocity_.Dot(a_direction);
+			if (previousCell_ != cellID || travel.SqrLength() > 3.5f * 3.5f) {
+				// A load, teleport, or cell transition cannot count as an approach.
+				ResetMotion();
+				previousCell_ = cellID;
+				physicsPosition_ = position;
+			} else if (worldScale > 0.0f) {
+				sampleTime_ = std::min(0.16f, sampleTime_ + a_dt);
+				recentVelocity_ *= std::exp(-a_dt / 0.14f);
+				float forwardSpeed = 0.0f;
+				if (travel.SqrLength() > 0.000025f) {
+					const auto velocity = travel / sampleTime_;
+					forwardSpeed = velocity.Dot(a_direction);
+					if (forwardSpeed > recentVelocity_.Dot(a_direction)) {
+						recentVelocity_ = velocity;
+					}
+					physicsPosition_ = position;
+					sampleTime_ = 0.0f;
+				}
 
-		windDelay_ -= a_dt;
-		if (cfg.speedVisuals && windDelay_ <= 0.0f && travelSpeed >= cfg.baseSpeed * 0.85f) {
-			const auto center = position + RE::NiPoint3{ 0.0f, 0.0f, 102.0f };
-			SpawnEffect(*cell, kWindMesh, center + a_direction * 130.0f, a_direction,
-				a_boosting ? 1.32f : 1.0f, a_boosting ? 0.15f : 0.19f);
-			windDelay_ = a_boosting ? 0.055f : 0.084f;
-		}
+				const float approachSpeed = std::min(recentVelocity_.Dot(a_direction), a_commandSpeed * 1.35f);
+				const float minImpactSpeed = std::max(9.0f, cfg.baseSpeed * 2.35f);
+				const bool canImpact = approachSpeed >= minImpactSpeed && a_commandSpeed >= minImpactSpeed;
+				const bool testRays = canImpact && forwardSpeed < approachSpeed * 0.78f;
+				const auto impact = a_commandSpeed >= minImpactSpeed * 0.55f ?
+				                        FindImpact(a_player, a_controller, position / worldScale, a_direction, worldScale, testRays) :
+				                        std::nullopt;
 
-		const float minImpactSpeed = std::max(9.0f, cfg.baseSpeed * 2.8f);
-		if (!cfg.impactDamage || impactCooldown_ > 0.0f || approachSpeed < minImpactSpeed ||
-		    a_commandSpeed < minImpactSpeed || travelSpeed > approachSpeed * 0.82f) {
-			return;
-		}
-
-		const RE::NiPoint3 torso{ 0.0f, 0.0f, 62.0f };
-		const float reach = std::clamp(a_controller.radius / scale + 10.0f, 26.0f, 50.0f);
-		const auto impact = FindImpact(
-			a_player, a_controller, lastPosition + torso, position + torso + a_direction * reach, a_direction, scale);
-		if (impact) {
-			const float power = std::clamp(approachSpeed / (cfg.baseSpeed * 5.0f), 0.65f, 1.5f);
-			impactCooldown_ = 0.85f;
-			previousVelocity_ = {};
-			FlightAudio::PlaySonicBoom();
-			if (cfg.speedVisuals) {
-				SpawnEffect(*cell, kWaveMesh, impact->position + impact->normal * 16.0f, impact->normal, 1.65f, 0.42f);
+				if (!impact && forwardSpeed > 3.0f) {
+					impactLatched_ = false;
+				}
+				if (impact && canImpact && !impactLatched_ && impactCooldown_ <= 0.0f) {
+					const float power = std::clamp(approachSpeed / (cfg.baseSpeed * 5.0f), 0.65f, 1.5f);
+					impactLatched_ = true;
+					impactCooldown_ = 0.85f;
+					recentVelocity_ = {};
+					logger::info("Flight x5 impact at {:.1f} m/s (NPC={}).",
+						approachSpeed, static_cast<bool>(impact->target));
+					FlightAudio::PlaySonicBoom();
+					if (cfg.speedVisuals) {
+						visuals_.StartImpact(impact->position, impact->normal);
+					}
+					QueueImpactDamage(a_player, *impact, power, a_direction);
+				}
 			}
-			QueueImpactDamage(a_player, *impact, power, a_direction);
+		}
+
+		if (cfg.speedVisuals) {
+			// Visuals follow flight input and velocity. They don't wait for a position sample.
+			const float strength = !impactLatched_ && a_commandSpeed >= 1.0f ?
+			                           std::clamp(a_commandSpeed / (cfg.baseSpeed * 5.0f), 0.1f, 1.0f) :
+			                           0.0f;
+			visuals_.Update(a_player, strength, a_boosting, a_dt);
 		}
 	}
 }
