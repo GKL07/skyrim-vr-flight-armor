@@ -3,7 +3,11 @@
 #include <Windows.h>
 #include <xaudio2.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
+#include <memory>
 #include <numbers>
 
 namespace FlightArmor::FlightAudio
@@ -107,10 +111,10 @@ namespace FlightArmor::FlightAudio
 		}
 	}
 
-	void Initialize(float a_volume)
+	bool Initialize(float a_volume)
 	{
 		if (audio || a_volume <= 0.0f) {
-			return;
+			return true;
 		}
 
 		auto state = std::make_unique<Audio>();
@@ -127,13 +131,13 @@ namespace FlightArmor::FlightAudio
 		    FAILED(state->engine->CreateSourceVoice(&state->wind, &format)) ||
 		    FAILED(state->engine->CreateSourceVoice(&state->gust, &format)) ||
 		    FAILED(state->engine->CreateSourceVoice(&state->boom, &format))) {
-			logger::warn("Flight VR x5 sound effects unavailable. Flight remains enabled.");
-			return;
+			return false;
 		}
 
 		GenerateSounds(*state);
 		state->master->SetVolume(a_volume);
 		audio = state.release();
+		return true;
 	}
 
 	void PlayEquipGust()

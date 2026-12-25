@@ -63,8 +63,8 @@ namespace FlightArmor
 			}
 		}
 
-		if (items_.back().armor) {
-			FlightAudio::Initialize(Config::Get().boostEffectsVolume);
+		if (items_.back().armor && !FlightAudio::Initialize(Config::Get().boostEffectsVolume)) {
+			logger::warn("Flight VR x5 sound effects unavailable. Flight remains enabled.");
 		}
 
 		if (auto* eventHolder = RE::ScriptEventSourceHolder::GetSingleton()) {
