@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
 	SkyrimVRFlightArmor
-	VERSION 1.1.1
+	VERSION 1.2.0
 	LANGUAGES CXX
 )
 
@@ -37,6 +37,8 @@ add_commonlibsse_plugin(
 		src/Config.h
 		src/FlightController.cpp
 		src/FlightController.h
+		src/FlightEffects.cpp
+		src/FlightEffects.h
 		src/main.cpp
 )
 

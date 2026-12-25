@@ -8,7 +8,8 @@ Smooth, native SKSEVR flight mod for **Skyrim VR** (built for FUS / VRIK / HIGGS
 - **Three items granted automatically on new game or save load:**
   - **Flight VR** — normal flight speed (`1x`)
   - **Flight VR x2** — double flight speed (`2x`)
-  - **Flight VR x5** — 5× flight speed, with a short gust when equipped and wind audio that builds while moving. Sprinting engages an 8× boost with a sonic boom and stronger wind.
+  - **Flight VR x5** — 5× flight speed, a short equip gust, and visible wind streaks around the player while moving. Sprinting engages an 8× boost with an expanding sonic-boom ring and stronger wind.
+  - **x5 impacts** — Hit a wall or NPC head-on at high speed to create a damaging shockwave. The shockwave damages a directly struck NPC and nearby visible hostiles, with damage falling off at distance. Essential and protected NPCs and followers are exempt.
   - All three use **Biped Slot 60** (invisible when worn, zero weight and armor rating). Equip one at a time.
 - **Crouch & Sprint support:**
   - **Crouching/Sneaking** (thumbstick, button, or physical VR crouch) slows flight down for precision hovering.
@@ -21,6 +22,7 @@ Smooth, native SKSEVR flight mod for **Skyrim VR** (built for FUS / VRIK / HIGGS
 - **SKSEVR**
 - **VR Address Library for SKSEVR** (included in FUS)
 - *(Optional)* **Skyrim VR ESL Support** (included in FUS; the `.esp` is ESL-flagged so it uses 0 plugin slots, and still works as a normal `.esp` without it)
+- *(Optional)* **Dismembering Framework for Skyrim VR** with API 1.0.2 and a compatible asset pack. It handles dismemberment for direct impact victims and fatal shockwave hits when its assets and settings permit. [Dismembering Framework](https://www.nexusmods.com/skyrimspecialedition/mods/126203)
 
 ---
 
@@ -43,7 +45,9 @@ Open `SKSE\Plugins\SkyrimVRFlightArmor.ini` inside the mod folder in Notepad to 
 - `fFastRingMultiplier` (default `2.0`)
 - `fCrouchSpeedMultiplier` (default `0.35`)
 - `fSprintSpeedMultiplier` (default `1.8`, for Flight VR and Flight VR x2)
-- `fBoostEffectsVolume` (default `0.65`, use `0` to mute Flight VR x5 effects)
+- `fBoostEffectsVolume` (default `0.48`, use `0` to mute Flight VR x5 audio)
+- `bSpeedVisuals` (default `true`, controls world-space wind and shockwave visuals)
+- `bImpactDamage` (default `true`, controls collision shockwaves, damage, and dismemberment)
 - `fSprintStaminaDrainPerSec` (default `14.0`)
 - `fAccelerationSmoothing` / `fHoverDecelerationSmoothing`
 - `bAutoGrantItems` (`true` / `false`)

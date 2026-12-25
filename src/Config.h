@@ -20,7 +20,9 @@ namespace FlightArmor
 		float sprintSpeedMultiplier{ 1.8f };
 
 		// Flight VR x5 sound volume (0 = muted).
-		float boostEffectsVolume{ 0.65f };
+		float boostEffectsVolume{ 0.48f };
+		bool speedVisuals{ true };
+		bool impactDamage{ true };
 
 		// Stamina drained per second when sprinting in mid-air (only used if the engine
 		// is not already draining stamina via native IsSprinting()).

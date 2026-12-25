@@ -99,6 +99,10 @@ namespace FlightArmor
 				sprintSpeedMultiplier = ParseFloat(val, sprintSpeedMultiplier, 1.0f, 10.0f);
 			} else if (key == "fboosteffectsvolume") {
 				boostEffectsVolume = ParseFloat(val, boostEffectsVolume, 0.0f, 1.0f);
+			} else if (key == "bspeedvisuals") {
+				speedVisuals = ParseBool(val, speedVisuals);
+			} else if (key == "bimpactdamage") {
+				impactDamage = ParseBool(val, impactDamage);
 			} else if (key == "fsprintstaminadrainpersec") {
 				sprintStaminaDrainPerSec = ParseFloat(val, sprintStaminaDrainPerSec, 0.0f, 200.0f);
 			} else if (key == "fsprintminstaminatostart") {

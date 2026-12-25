@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Checkout CommonLibSSE-NG (${{ env.COMMONLIB_TAG }})
         uses: actions/checkout@v4
@@ -176,9 +178,11 @@ jobs:
         run: |
           gh release view "$env:TAG" *> $null
           if ($LASTEXITCODE -ne 0) {
+            $notes = Join-Path $env:RUNNER_TEMP "flight-armor-release.md"
+            git for-each-ref --format='%(contents)' "refs/tags/$env:TAG" | Set-Content -Encoding utf8 $notes
             gh release create "$env:TAG" "$env:ZIP_PATH" `
               --title "Skyrim VR Flight Armor $env:TAG" `
-              --verify-tag --notes-from-tag
+              --verify-tag --notes-file "$notes"
           } else {
             gh release upload "$env:TAG" "$env:ZIP_PATH" --clobber
           }

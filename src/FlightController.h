@@ -1,5 +1,7 @@
 #pragma once
 
+#include "FlightEffects.h"
+
 #include <array>
 
 namespace FlightArmor
@@ -66,6 +68,7 @@ namespace FlightArmor
 		bool         wasFlying_{ false };
 		bool         sprintExhausted_{ false };
 		bool         boostSprinting_{ false };
+		FlightEffects effects_;
 		float        savedGravity_{ 1.0f };
 		RE::NiPoint3 currentVelocity_{ 0.0f, 0.0f, 0.0f };
 

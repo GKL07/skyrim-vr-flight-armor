@@ -8,18 +8,27 @@ from pathlib import Path
 import zipfile
 
 
+EFFECT_ASSETS = (
+    "Meshes/SkyrimVRFlightArmor/Wind.nif",
+    "Meshes/SkyrimVRFlightArmor/Shockwave.nif",
+    "Textures/SkyrimVRFlightArmor/White.dds",
+)
+
 REQUIRED_ENTRIES = {
     "SkyrimVRFlightArmor.esp",
     "SKSE/Plugins/SkyrimVRFlightArmor.dll",
     "SKSE/Plugins/SkyrimVRFlightArmor.ini",
+    *EFFECT_ASSETS,
 }
 
 
 def build_mo2_zip(esp_path: Path, dll_path: Path, ini_path: Path, output_zip: Path) -> None:
+    data_dir = Path(__file__).resolve().parent.parent / "data"
     files = {
         "SkyrimVRFlightArmor.esp": esp_path,
         "SKSE/Plugins/SkyrimVRFlightArmor.dll": dll_path,
         "SKSE/Plugins/SkyrimVRFlightArmor.ini": ini_path,
+        **{asset: data_dir / asset for asset in EFFECT_ASSETS},
     }
 
     for arcname, src in files.items():

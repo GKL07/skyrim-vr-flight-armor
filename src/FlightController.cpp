@@ -79,6 +79,7 @@ namespace FlightArmor
 		sprintExhausted_ = false;
 		boostSprinting_ = false;
 		FlightAudio::Reset();
+		effects_ = {};
 		equippedTier_ = EquippedTier::kNone;
 		savedGravity_ = 1.0f;
 		currentVelocity_ = { 0.0f, 0.0f, 0.0f };
@@ -99,6 +100,9 @@ namespace FlightArmor
 			EnsurePlayerHasFlightItems(player);
 		}
 		RefreshEquippedStateNoAlloc(player);
+		if (items_.back().armor) {
+			FlightEffects::ConnectDismemberingFramework();
+		}
 	}
 
 	FlightController::EquippedTier FlightController::GetTier(RE::FormID a_formId) const
@@ -115,6 +119,7 @@ namespace FlightArmor
 	{
 		if (equippedTier_ == EquippedTier::kBoost && a_tier != EquippedTier::kBoost) {
 			FlightAudio::Reset();
+			effects_.ResetMotion();
 			boostSprinting_ = false;
 		}
 		equippedTier_ = a_tier;
@@ -266,6 +271,7 @@ namespace FlightArmor
 		sprintExhausted_ = false;
 		boostSprinting_ = false;
 		FlightAudio::StopWind();
+		effects_.ResetMotion();
 		wasFlying_ = false;
 
 		if (Config::Get().debugLogging) {
@@ -355,6 +361,7 @@ namespace FlightArmor
 		if (!controller) {
 			boostSprinting_ = false;
 			FlightAudio::StopWind();
+			effects_.ResetMotion();
 			return;
 		}
 
@@ -526,16 +533,19 @@ namespace FlightArmor
 		if (isBoostTier) {
 			const bool moving = isMoving && dirLen > 0.001f;
 			const bool boosting = moving && isSprinting;
-			if (boosting && !boostSprinting_) {
-				FlightAudio::PlaySonicBoom();
-			}
-			boostSprinting_ = boosting;
 			if (moving) {
-				const float airspeed = std::hypot(currentVelocity_.x, currentVelocity_.y, currentVelocity_.z);
+				const auto direction = SafeNormalize(moveDir, forward);
+				const float airspeed = currentVelocity_.Length();
+				if (boosting && !boostSprinting_) {
+					effects_.PlaySonicBoom(*a_player, direction);
+				}
 				FlightAudio::UpdateWind(airspeed / (cfg.baseSpeed * kBoostCruise), boosting);
+				effects_.Update(*a_player, *controller, direction, airspeed, boosting, dt);
 			} else {
 				FlightAudio::StopWind();
+				effects_.ResetMotion();
 			}
+			boostSprinting_ = boosting;
 		}
 
 		// Drive the player's Havok character controller directly (NO invisible floor/static!).
