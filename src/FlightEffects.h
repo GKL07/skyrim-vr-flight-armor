@@ -14,8 +14,8 @@ namespace FlightArmor
 
 	private:
 		RE::NiPoint3 previousPosition_{};
+		RE::NiPoint3 previousVelocity_{};
 		RE::FormID   previousCell_{};
-		float        previousSpeed_{};
 		float        windDelay_{};
 		float        impactCooldown_{};
 	};

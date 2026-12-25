@@ -1,5 +1,6 @@
 // Generates the original flight effect assets. This tool uses nifly, which is
 // needed only when editing the meshes. The MO2 build uses the checked-in assets.
+// Built with ousnius/nifly at 108d7d6168aae5dbbc4bd7169b70fbdc8fa5f515.
 #include <NifFile.hpp>
 
 #include <array>

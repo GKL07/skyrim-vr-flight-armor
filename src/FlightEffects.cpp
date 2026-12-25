@@ -153,7 +153,7 @@ namespace FlightArmor
 			RE::Actor& a_target, RE::PlayerCharacter& a_player, const RE::NiPoint3& a_position,
 			const RE::NiPoint3& a_direction, float a_damage, bool a_direct)
 		{
-			a_target.HandleHealthDamage(&a_player, a_damage);
+			a_target.HandleHealthDamage(&a_player, -a_damage);
 			const bool fatal = a_target.IsDead();
 			if (!dismembering || (!a_direct && !fatal)) {
 				return;
@@ -251,7 +251,7 @@ namespace FlightArmor
 	void FlightEffects::ResetMotion()
 	{
 		previousCell_ = 0;
-		previousSpeed_ = 0.0f;
+		previousVelocity_ = {};
 		windDelay_ = 0.0f;
 	}
 
@@ -290,13 +290,13 @@ namespace FlightArmor
 		const auto travel = position - lastPosition;
 		const float maxTravel = std::max(70.0f, 2.0f * a_commandSpeed * a_dt / scale + 22.0f);
 		if (!sameCell || travel.SqrLength() > maxTravel * maxTravel) {
-			previousSpeed_ = 0.0f;
+			previousVelocity_ = {};
 			return;
 		}
 
-		const float travelSpeed = std::max(0.0f, travel.Dot(a_direction) * scale / a_dt);
-		const float approachSpeed = previousSpeed_;
-		previousSpeed_ = travelSpeed;
+		const float approachSpeed = previousVelocity_.Dot(a_direction);
+		previousVelocity_ = travel * (scale / a_dt);
+		const float travelSpeed = previousVelocity_.Dot(a_direction);
 
 		windDelay_ -= a_dt;
 		if (cfg.speedVisuals && windDelay_ <= 0.0f && travelSpeed >= cfg.baseSpeed * 0.85f) {
@@ -319,7 +319,7 @@ namespace FlightArmor
 		if (impact) {
 			const float power = std::clamp(approachSpeed / (cfg.baseSpeed * 5.0f), 0.65f, 1.5f);
 			impactCooldown_ = 0.85f;
-			previousSpeed_ = 0.0f;
+			previousVelocity_ = {};
 			FlightAudio::PlaySonicBoom();
 			if (cfg.speedVisuals) {
 				SpawnEffect(*cell, kWaveMesh, impact->position + impact->normal * 16.0f, impact->normal, 1.65f, 0.42f);
