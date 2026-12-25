@@ -161,7 +161,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create "$env:TAG" "$env:ZIP_PATH" `
               --title "Skyrim VR Flight Armor $env:TAG" `
-              --notes "Ready-to-install Mod Organizer 2 archive for Skyrim VR.`n`n**Install:** Drag and drop the ZIP into MO2, enable the mod and \`SkyrimVRFlightArmor.esp\`, and load your save. \`Flight VR\` and \`Flight VR x2\` are automatically added to your Apparel inventory."
+              --verify-tag --notes-from-tag
           } else {
             gh release upload "$env:TAG" "$env:ZIP_PATH" --clobber
           }

@@ -1,6 +1,7 @@
 #include "FlightController.h"
 
 #include "Config.h"
+#include "FlightAudio.h"
 
 namespace FlightArmor
 {
@@ -52,24 +53,19 @@ namespace FlightArmor
 			return;
 		}
 
-		normalRing_ = dataHandler->LookupForm<RE::TESObjectARMO>(kNormalRingLocalId, kPluginName);
-		fastRing_ = dataHandler->LookupForm<RE::TESObjectARMO>(kFastRingLocalId, kPluginName);
-
-		if (!normalRing_ || !fastRing_) {
-			logger::error(
-				"Failed to resolve flight items from '{}' (normal={}, fast={}). Ensure the ESP is enabled in MO2.",
-				kPluginName,
-				normalRing_ != nullptr,
-				fastRing_ != nullptr);
-			return;
+		for (auto& item : items_) {
+			item.armor = dataHandler->LookupForm<RE::TESObjectARMO>(item.localId, kPluginName);
+			if (item.armor) {
+				logger::info("Resolved flight item '{}' (0x{:08X}).", item.armor->GetName(), item.armor->GetFormID());
+			} else {
+				logger::warn("Missing form 0x{:03X} from '{}'. Enable the ESP from this release in MO2.",
+					item.localId, kPluginName);
+			}
 		}
 
-		logger::info(
-			"Resolved flight armor forms: '{}' (0x{:08X}), '{}' (0x{:08X}).",
-			normalRing_->GetName(),
-			normalRing_->GetFormID(),
-			fastRing_->GetName(),
-			fastRing_->GetFormID());
+		if (items_.back().armor) {
+			FlightAudio::Initialize(Config::Get().boostEffectsVolume);
+		}
 
 		if (auto* eventHolder = RE::ScriptEventSourceHolder::GetSingleton()) {
 			eventHolder->AddEventSink<RE::TESEquipEvent>(this);
@@ -81,6 +77,8 @@ namespace FlightArmor
 	{
 		wasFlying_ = false;
 		sprintExhausted_ = false;
+		boostSprinting_ = false;
+		FlightAudio::Reset();
 		equippedTier_ = EquippedTier::kNone;
 		savedGravity_ = 1.0f;
 		currentVelocity_ = { 0.0f, 0.0f, 0.0f };
@@ -93,7 +91,7 @@ namespace FlightArmor
 	void FlightController::OnPostLoadOrNewGame()
 	{
 		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!player || !normalRing_ || !fastRing_) {
+		if (!player) {
 			return;
 		}
 
@@ -103,60 +101,44 @@ namespace FlightArmor
 		RefreshEquippedStateNoAlloc(player);
 	}
 
+	FlightController::EquippedTier FlightController::GetTier(RE::FormID a_formId) const
+	{
+		for (const auto& item : items_) {
+			if (item.armor && item.armor->GetFormID() == a_formId) {
+				return item.tier;
+			}
+		}
+		return EquippedTier::kNone;
+	}
+
+	void FlightController::SetEquippedTier(EquippedTier a_tier)
+	{
+		if (equippedTier_ == EquippedTier::kBoost && a_tier != EquippedTier::kBoost) {
+			FlightAudio::Reset();
+			boostSprinting_ = false;
+		}
+		equippedTier_ = a_tier;
+	}
+
 	void FlightController::EnsurePlayerHasFlightItems(RE::PlayerCharacter* a_player)
 	{
-		const auto normalId = normalRing_->GetFormID();
-		const auto fastId = fastRing_->GetFormID();
-
-		bool hasNormal = false;
-		bool hasFast = false;
-
-		if (auto* invChanges = a_player->GetInventoryChanges(true); invChanges && invChanges->entryList) {
-			for (const auto* entry : *invChanges->entryList) {
-				if (!entry || !entry->object || entry->countDelta <= 0) {
-					continue;
-				}
-				const auto fid = entry->object->GetFormID();
-				if (fid == normalId) {
-					hasNormal = true;
-				} else if (fid == fastId) {
-					hasFast = true;
-				}
-				if (hasNormal && hasFast) {
-					break;
-				}
+		const auto counts = a_player->GetInventoryCounts([this](RE::TESBoundObject& a_object) {
+			return GetTier(a_object.GetFormID()) != EquippedTier::kNone;
+		});
+		for (const auto& item : items_) {
+			if (!item.armor) {
+				continue;
 			}
-		} else {
-			const auto counts = a_player->GetInventoryCounts([normalId, fastId](RE::TESBoundObject& a_obj) {
-				const auto fid = a_obj.GetFormID();
-				return fid == normalId || fid == fastId;
-			});
-			const auto itNormal = counts.find(normalRing_);
-			const auto itFast = counts.find(fastRing_);
-			hasNormal = (itNormal != counts.end() && itNormal->second > 0);
-			hasFast = (itFast != counts.end() && itFast->second > 0);
-		}
-
-		if (!hasNormal) {
-			a_player->AddObjectToContainer(normalRing_, nullptr, 1, nullptr);
-			logger::info("Granted '{}' to player inventory.", normalRing_->GetName());
-		}
-		if (!hasFast) {
-			a_player->AddObjectToContainer(fastRing_, nullptr, 1, nullptr);
-			logger::info("Granted '{}' to player inventory.", fastRing_->GetName());
+			const auto entry = counts.find(item.armor);
+			if (entry == counts.end() || entry->second <= 0) {
+				a_player->AddObjectToContainer(item.armor, nullptr, 1, nullptr);
+				logger::info("Granted '{}' to player inventory.", item.armor->GetName());
+			}
 		}
 	}
 
 	void FlightController::RefreshEquippedStateNoAlloc(RE::PlayerCharacter* a_player)
 	{
-		if (!a_player || !normalRing_ || !fastRing_) {
-			equippedTier_ = EquippedTier::kNone;
-			return;
-		}
-
-		const auto normalId = normalRing_->GetFormID();
-		const auto fastId = fastRing_->GetFormID();
-
 		// Walk InventoryChanges directly with zero heap allocations or ExtraDataList copies.
 		EquippedTier detected = EquippedTier::kNone;
 		if (auto* invChanges = a_player->GetInventoryChanges(true); invChanges && invChanges->entryList) {
@@ -164,13 +146,9 @@ namespace FlightArmor
 				if (!entry || !entry->object || entry->countDelta <= 0) {
 					continue;
 				}
-				const auto fid = entry->object->GetFormID();
-				if (fid == fastId && entry->IsWorn()) {
-					detected = EquippedTier::kFast;
-					break;
-				}
-				if (fid == normalId && entry->IsWorn()) {
-					detected = EquippedTier::kNormal;
+				const auto tier = GetTier(entry->object->GetFormID());
+				if (tier > detected && entry->IsWorn()) {
+					detected = tier;
 				}
 			}
 		}
@@ -178,7 +156,7 @@ namespace FlightArmor
 		if (detected != equippedTier_ && Config::Get().debugLogging) {
 			logger::info("Equipped flight tier synced on load -> {}", static_cast<int>(detected));
 		}
-		equippedTier_ = detected;
+		SetEquippedTier(detected);
 	}
 
 	RE::BSEventNotifyControl FlightController::ProcessEvent(
@@ -188,25 +166,19 @@ namespace FlightArmor
 		if (!a_event || !a_event->actor || !a_event->actor->IsPlayerRef()) {
 			return RE::BSEventNotifyControl::kContinue;
 		}
-		if (!normalRing_ || !fastRing_) {
-			return RE::BSEventNotifyControl::kContinue;
-		}
-
 		const auto baseId = a_event->baseObject;
-		const auto normalId = normalRing_->GetFormID();
-		const auto fastId = fastRing_->GetFormID();
-
-		if (baseId != normalId && baseId != fastId) {
+		const auto tier = GetTier(baseId);
+		if (tier == EquippedTier::kNone) {
 			return RE::BSEventNotifyControl::kContinue;
 		}
 
 		if (a_event->equipped) {
-			equippedTier_ = (baseId == fastId) ? EquippedTier::kFast : EquippedTier::kNormal;
-		} else {
-			if ((baseId == fastId && equippedTier_ == EquippedTier::kFast) ||
-			    (baseId == normalId && equippedTier_ == EquippedTier::kNormal)) {
-				equippedTier_ = EquippedTier::kNone;
+			if (tier == EquippedTier::kBoost && equippedTier_ != tier) {
+				FlightAudio::PlayEquipGust();
 			}
+			SetEquippedTier(tier);
+		} else if (equippedTier_ == tier) {
+			SetEquippedTier(EquippedTier::kNone);
 		}
 
 		if (Config::Get().debugLogging) {
@@ -292,6 +264,8 @@ namespace FlightArmor
 		}
 		currentVelocity_ = { 0.0f, 0.0f, 0.0f };
 		sprintExhausted_ = false;
+		boostSprinting_ = false;
+		FlightAudio::StopWind();
 		wasFlying_ = false;
 
 		if (Config::Get().debugLogging) {
@@ -377,12 +351,10 @@ namespace FlightArmor
 
 	void FlightController::OnPostPlayerUpdate(RE::PlayerCharacter* a_player, float a_delta)
 	{
-		if (!normalRing_ || !fastRing_) {
-			return;
-		}
-
 		auto* controller = a_player->GetCharController();
 		if (!controller) {
+			boostSprinting_ = false;
+			FlightAudio::StopWind();
 			return;
 		}
 
@@ -457,8 +429,13 @@ namespace FlightArmor
 		}
 
 		// Compute effective flight speed with ring tier, crouch, and sprint modifiers.
+		constexpr float kBoostCruise = 5.0f;
+		constexpr float kBoostSprint = 8.0f;
+		const bool isBoostTier = equippedTier_ == EquippedTier::kBoost;
 		float speed = cfg.baseSpeed;
-		if (equippedTier_ == EquippedTier::kFast) {
+		if (isBoostTier) {
+			speed *= kBoostCruise;
+		} else if (equippedTier_ == EquippedTier::kFast) {
 			speed *= cfg.fastRingMultiplier;
 		}
 
@@ -468,17 +445,18 @@ namespace FlightArmor
 		const bool  engineSprinting = actorState && actorState->IsSprinting();
 		const bool  sprintHeld = controls && controls->sprintHandler && controls->sprintHandler->heldStateActive;
 
+		bool isSprinting = false;
 		if (isCrouching) {
 			speed *= cfg.crouchSpeedMultiplier;
 		} else if (isMoving) {
 			if (engineSprinting) {
 				// Skyrim's native sprint is active and already draining stamina normally.
-				speed *= cfg.sprintSpeedMultiplier;
+				isSprinting = true;
 				sprintExhausted_ = false;
 			} else if (sprintHeld) {
 				if (RE::PlayerCharacter::IsGodMode()) {
 					// In God Mode (tgm), sprint freely without draining or requiring stamina.
-					speed *= cfg.sprintSpeedMultiplier;
+					isSprinting = true;
 					sprintExhausted_ = false;
 				} else {
 					// Skyrim often blocks native sprinting while airborne; apply sprint boost
@@ -491,7 +469,7 @@ namespace FlightArmor
 					}
 
 					if (!sprintExhausted_ && stamina > 0.5f) {
-						speed *= cfg.sprintSpeedMultiplier;
+						isSprinting = true;
 						if (avOwner && cfg.sprintStaminaDrainPerSec > 0.0f) {
 							const float drain = std::min(stamina, cfg.sprintStaminaDrainPerSec * dt);
 							if (drain > 0.0f) {
@@ -507,6 +485,10 @@ namespace FlightArmor
 					}
 				}
 			}
+		}
+
+		if (isSprinting) {
+			speed = isBoostTier ? cfg.baseSpeed * kBoostSprint : speed * cfg.sprintSpeedMultiplier;
 		}
 
 		// Only poll stamina when actually recovering from sprint exhaustion.
@@ -538,6 +520,21 @@ namespace FlightArmor
 				currentVelocity_.z * currentVelocity_.z;
 			if (speedSq < 0.0004f) {
 				currentVelocity_ = { 0.0f, 0.0f, 0.0f };
+			}
+		}
+
+		if (isBoostTier) {
+			const bool moving = isMoving && dirLen > 0.001f;
+			const bool boosting = moving && isSprinting;
+			if (boosting && !boostSprinting_) {
+				FlightAudio::PlaySonicBoom();
+			}
+			boostSprinting_ = boosting;
+			if (moving) {
+				const float airspeed = std::hypot(currentVelocity_.x, currentVelocity_.y, currentVelocity_.z);
+				FlightAudio::UpdateWind(airspeed / (cfg.baseSpeed * kBoostCruise), boosting);
+			} else {
+				FlightAudio::StopWind();
 			}
 		}
 

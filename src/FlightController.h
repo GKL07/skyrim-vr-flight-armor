@@ -1,13 +1,13 @@
 #pragma once
 
+#include <array>
+
 namespace FlightArmor
 {
 	class FlightController final : public RE::BSTEventSink<RE::TESEquipEvent>
 	{
 	public:
 		static constexpr std::string_view kPluginName{ "SkyrimVRFlightArmor.esp" };
-		static constexpr RE::FormID       kNormalRingLocalId{ 0x800 };
-		static constexpr RE::FormID       kFastRingLocalId{ 0x801 };
 
 		static FlightController& Get();
 
@@ -25,7 +25,15 @@ namespace FlightArmor
 		{
 			kNone = 0,
 			kNormal = 1,
-			kFast = 2
+			kFast = 2,
+			kBoost = 3
+		};
+
+		struct FlightItem
+		{
+			RE::FormID localId;
+			EquippedTier tier;
+			RE::TESObjectARMO* armor{};
 		};
 
 		FlightController() = default;
@@ -37,6 +45,8 @@ namespace FlightArmor
 		void OnPostPlayerUpdate(RE::PlayerCharacter* a_player, float a_delta);
 		void RefreshEquippedStateNoAlloc(RE::PlayerCharacter* a_player);
 		void EnsurePlayerHasFlightItems(RE::PlayerCharacter* a_player);
+		[[nodiscard]] EquippedTier GetTier(RE::FormID a_formId) const;
+		void SetEquippedTier(EquippedTier a_tier);
 		void ExitFlight(RE::PlayerCharacter* a_player, RE::bhkCharacterController* a_controller);
 		void RecordPerfSample(double a_elapsedUs, float a_dt);
 
@@ -46,12 +56,16 @@ namespace FlightArmor
 						  RE::NiPoint3&        a_outForward,
 						  RE::NiPoint3&        a_outRight);
 
-		RE::TESObjectARMO* normalRing_{ nullptr };
-		RE::TESObjectARMO* fastRing_{ nullptr };
+		std::array<FlightItem, 3> items_{ {
+			{ 0x800, EquippedTier::kNormal },
+			{ 0x801, EquippedTier::kFast },
+			{ 0x802, EquippedTier::kBoost }
+		} };
 
 		EquippedTier equippedTier_{ EquippedTier::kNone };
 		bool         wasFlying_{ false };
 		bool         sprintExhausted_{ false };
+		bool         boostSprinting_{ false };
 		float        savedGravity_{ 1.0f };
 		RE::NiPoint3 currentVelocity_{ 0.0f, 0.0f, 0.0f };
 

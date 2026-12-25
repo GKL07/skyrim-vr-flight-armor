@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
 	SkyrimVRFlightArmor
-	VERSION 1.0.2
+	VERSION 1.1.0
 	LANGUAGES CXX
 )
 
@@ -33,8 +33,12 @@ add_commonlibsse_plugin(
 		src/Config.h
 		src/FlightController.cpp
 		src/FlightController.h
+		src/FlightAudio.cpp
+		src/FlightAudio.h
 		src/main.cpp
 )
+
+target_link_libraries(${PROJECT_NAME} PRIVATE xaudio2)
 
 target_include_directories(
 	${PROJECT_NAME}

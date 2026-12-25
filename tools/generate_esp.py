@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Generate a clean Form 44 ESL-flagged Skyrim SE/VR plugin (.esp) for Skyrim VR Flight Armor.
 
-The generated plugin defines two unintrusive, invisible clothing items on Biped Slot 60
+The generated plugin defines three invisible clothing items on Biped Slot 60
 (kModMisc2, bit 30 = 0x40000000):
   - 0x000800 (SVRFlightVR):   "Flight VR"    (1x flight speed)
   - 0x000801 (SVRFlightVRx2): "Flight VR x2" (2x flight speed)
+  - 0x000802 (SVRFlightVRx5): "Flight VR x5" (5x flight speed, 8x sprint)
 
 No Papyrus scripts, quests, or magic effects are included, making the plugin 100% safe
 to install, update, or uninstall mid-save.
@@ -78,6 +79,15 @@ FLIGHT_ITEMS: tuple[ArmorSpec, ...] = (
             "to hover in place. Crouch to slow down; sprint to boost speed."
         ),
     ),
+    ArmorSpec(
+        local_form_id=0x000802,
+        editor_id="SVRFlightVRx5",
+        full_name="Flight VR x5",
+        description=(
+            "Equip to fly at 5x speed with rushing wind. Crouch to slow down "
+            "or sprint to break into an 8x boost with a sonic boom."
+        ),
+    ),
 )
 
 
@@ -144,7 +154,7 @@ def build_tes4_header(num_records: int, next_object_id: int) -> bytes:
     snam = pack_subrecord(
         b"SNAM",
         encode_zstring(
-            "Smooth VR HMD-directed flight armor items (Flight VR and Flight VR x2) "
+            "Smooth VR HMD-directed flight armor items (Flight VR, Flight VR x2 and Flight VR x5) "
             "using native SKSEVR physics with no invisible floor."
         ),
     )
@@ -182,7 +192,7 @@ def build_armo_record(spec: ArmorSpec) -> bytes:
 def generate_esp_bytes() -> bytes:
     armo_records = [build_armo_record(spec) for spec in FLIGHT_ITEMS]
     armo_grup = pack_top_grup(b"ARMO", armo_records)
-    # HEDR numRecords counts all non-TES4 records + GRUP headers: 1 GRUP + 2 ARMO = 3
+    # HEDR numRecords counts all non-TES4 records and GRUP headers.
     num_records = 1 + len(armo_records)
     next_object_id = max(spec.local_form_id for spec in FLIGHT_ITEMS) + 1
     tes4 = build_tes4_header(num_records=num_records, next_object_id=next_object_id)
@@ -216,7 +226,7 @@ def validate_esp_bytes(blob: bytes) -> None:
     hedr_ver, hedr_count, hedr_next_id = struct.unpack("<fiI", tes4_subs[b"HEDR"])
     assert abs(hedr_ver - PLUGIN_VERSION) < 1e-5, f"Unexpected HEDR version {hedr_ver}"
     assert hedr_count == 1 + len(FLIGHT_ITEMS), f"Unexpected HEDR record count {hedr_count}"
-    assert hedr_next_id == 0x802, f"Unexpected nextObjectId {hedr_next_id:#x}"
+    assert hedr_next_id == 0x803, f"Unexpected nextObjectId {hedr_next_id:#x}"
     assert tes4_subs[b"MAST"] == b"Skyrim.esm\x00"
 
     # Parse GRUP ARMO
@@ -251,6 +261,7 @@ def validate_esp_bytes(blob: bytes) -> None:
         assert rfid == spec.disk_form_id, f"Expected FormID {spec.disk_form_id:#010x}, got {rfid:#010x}"
         assert subs[b"EDID"] == encode_zstring(spec.editor_id)
         assert subs[b"FULL"] == encode_zstring(spec.full_name)
+        assert subs[b"DESC"] == encode_zstring(spec.description)
         assert subs[b"MOD2"] == encode_zstring(spec.world_model)
         slot_mask, armor_type = struct.unpack("<II", subs[b"BOD2"])
         assert slot_mask == spec.biped_slot_mask

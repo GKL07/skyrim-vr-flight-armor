@@ -4,7 +4,7 @@ namespace FlightArmor
 {
 	struct Config
 	{
-		// Automatically grant "Flight VR" and "Flight VR x2" on new game / save load if missing.
+		// Automatically grant missing flight items on new game or save load.
 		bool autoGrantItems{ true };
 
 		// Base 1x flight speed in Havok meters/second (~5.3 is vanilla run speed, ~7.1 is sprint).
@@ -18,6 +18,9 @@ namespace FlightArmor
 
 		// Speed multiplier while sprinting.
 		float sprintSpeedMultiplier{ 1.8f };
+
+		// Flight VR x5 sound volume (0 = muted).
+		float boostEffectsVolume{ 0.65f };
 
 		// Stamina drained per second when sprinting in mid-air (only used if the engine
 		// is not already draining stamina via native IsSprinting()).
