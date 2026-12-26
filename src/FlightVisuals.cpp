@@ -1,10 +1,11 @@
 #include "FlightVisuals.h"
 
 #include <RE/B/BSModelDB.h>
+#include <RE/B/BSVisit.h>
 #include <RE/M/Main.h>
 #include <RE/N/NiCamera.h>
 #include <RE/N/NiUpdateData.h>
-#include <RE/S/SceneGraph.h>
+#include <RE/T/TESObjectCELL.h>
 
 namespace FlightArmor
 {
@@ -29,6 +30,17 @@ namespace FlightArmor
 			}
 			return RE::Main::WorldRootCamera();
 		}
+
+		RE::NiNode* GetCellRoot(RE::PlayerCharacter& a_player)
+		{
+			if (auto* cell = a_player.GetParentCell()) {
+				if (const auto* loaded = cell->GetRuntimeData().loadedData; loaded && loaded->cell3D) {
+					return loaded->cell3D.get();
+				}
+			}
+			const auto* playerModel = a_player.Get3D(false);
+			return playerModel ? playerModel->parent : nullptr;
+		}
 	}
 
 	bool FlightVisuals::Model::Load(const char* a_path)
@@ -51,21 +63,44 @@ namespace FlightArmor
 			return false;
 		}
 		node.reset(clone->AsNode());
+		unsigned shapes = 0;
+		unsigned bufferedShapes = 0;
+		if (auto* skipOcclusion = node->GetVRSkipOcclusionCulling()) {
+			*skipOcclusion = true;
+		}
+		RE::BSVisit::TraverseScenegraphGeometries(node.get(), [&](RE::BSGeometry* a_shape) {
+			++shapes;
+			if (a_shape->GetGeometryRuntimeData().rendererData) {
+				++bufferedShapes;
+			}
+			if (auto* skipOcclusion = a_shape->GetVRSkipOcclusionCulling()) {
+				// Transient flight geometry has no persistent VR occlusion proxy.
+				// The material still depth-tests against world geometry.
+				*skipOcclusion = true;
+			}
+			return RE::BSVisit::BSVisitControl::kContinue;
+		});
+		logger::info("Flight mesh '{}' loaded (geometry={}, render buffers={}).", a_path, shapes, bufferedShapes);
 		return true;
 	}
 
 	void FlightVisuals::Model::Place(RE::NiNode& a_parent, const RE::NiTransform& a_worldPose)
 	{
 		node->local = a_parent.world.Invert() * a_worldPose;
-		if (node->parent != &a_parent) {
+		const bool needsAttach = node->parent != &a_parent;
+		if (needsAttach) {
 			Detach();
 			a_parent.AttachChild(node.get(), true);
+			node->CullNode(false);
 		}
 
 		// These models contain only geometry. Update their world transforms for both eyes.
 		RE::NiUpdateData update{};
 		update.flags.set(RE::NiUpdateData::Flag::kDirty, RE::NiUpdateData::Flag::kDisableCollision);
 		node->Update(update);
+		if (needsAttach) {
+			a_parent.UpdateWorldBound();
+		}
 	}
 
 	void FlightVisuals::Model::Detach()
@@ -93,7 +128,7 @@ namespace FlightArmor
 	void FlightVisuals::DrawBurst(
 		Burst& a_burst, RE::NiNode& a_root, const RE::NiPoint3& a_eye, bool a_sonicBoom, float a_dt)
 	{
-		constexpr float duration = 0.52f;
+		constexpr float duration = 0.70f;
 		if (!a_burst.active) {
 			return;
 		}
@@ -119,14 +154,16 @@ namespace FlightArmor
 
 	void FlightVisuals::Update(RE::PlayerCharacter& a_player, float a_windStrength, bool a_boosting, float a_dt)
 	{
-		auto* root = RE::Main::WorldRootNode();
+		auto* root = GetCellRoot(a_player);
 		const auto* view = GetView(a_player);
 		if (!root || !view) {
 			Reset();
 			return;
 		}
 
-		const auto eye = view->world.translate;
+		const auto playerCenter = a_player.GetPosition() + RE::NiPoint3{ 0.0f, 0.0f, 105.0f };
+		const auto eye = (view->world.translate - playerCenter).SqrLength() < 480.0f * 480.0f ?
+		                     view->world.translate : playerCenter;
 		if (a_windStrength > 0.0f) {
 			// Two staggered passes keep the streaks flowing past the player in world space.
 			windPhase_ = std::fmod(windPhase_ + a_dt * (1.45f + a_windStrength * 2.1f), 1.0f);
@@ -145,7 +182,8 @@ namespace FlightArmor
 				drawn = true;
 			}
 			if (drawn && !windVisible_) {
-				logger::info("Flight x5 wind attached to world scene.");
+				logger::info("Flight x5 wind attached to cell scene (eye offset {:.0f} units).",
+					(eye - playerCenter).Length());
 			}
 			windVisible_ = drawn;
 		} else if (windVisible_) {

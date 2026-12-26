@@ -7,8 +7,8 @@ The generated plugin defines three invisible clothing items on Biped Slot 60
   - 0x000801 (SVRFlightVRx2): "Flight VR x2" (2x flight speed)
   - 0x000802 (SVRFlightVRx5): "Flight VR x5" (5x flight speed, 8x sprint)
 
-No Papyrus scripts, quests, or magic effects are included, making the plugin 100% safe
-to install, update, or uninstall mid-save.
+The ESP also provides sound descriptors for the x5 effects. It contains no
+Papyrus scripts, quests, or magic effects.
 """
 
 from __future__ import annotations
@@ -88,6 +88,13 @@ FLIGHT_ITEMS: tuple[ArmorSpec, ...] = (
             "or sprint to break into an 8x boost with a sonic boom."
         ),
     ),
+)
+
+SOUND_OUTPUT_ID = LOCAL_MASTER_PREFIX | 0x803
+FLIGHT_SOUNDS = (
+    (LOCAL_MASTER_PREFIX | 0x804, "Wind"),
+    (LOCAL_MASTER_PREFIX | 0x805, "Gust"),
+    (LOCAL_MASTER_PREFIX | 0x806, "Boom"),
 )
 
 
@@ -189,14 +196,76 @@ def build_armo_record(spec: ArmorSpec) -> bytes:
     return pack_record(b"ARMO", subrecords, flags=0, form_id=spec.disk_form_id)
 
 
+def build_sound_descriptor(form_id: int, name: str) -> bytes:
+    path = rf"Sound\FX\SkyrimVRFlightArmor\{name}.wav"
+    return pack_record(
+        b"SNDR",
+        [
+            pack_subrecord(b"EDID", encode_zstring(f"SVRFlight{name}Sound")),
+            pack_subrecord(b"CNAM", struct.pack("<I", 0x1EEF540A)),  # Standard Sound
+            pack_subrecord(b"ANAM", encode_zstring(path)),
+            pack_subrecord(b"ONAM", struct.pack("<I", SOUND_OUTPUT_ID)),
+            pack_subrecord(b"LNAM", bytes(4)),  # Finite one-shot
+            pack_subrecord(b"BNAM", struct.pack("<bbBBH", 0, 0, 128, 0, 0)),
+        ],
+        form_id=form_id,
+    )
+
+
+def build_sound_output() -> bytes:
+    # Defined speaker output. Play mono samples equally in both ears.
+    mono = bytes((100, 100, 0, 0, 0, 0, 0, 0))
+    left = bytes((100, 0, 0, 0, 0, 0, 0, 0))
+    right = bytes((0, 100, 0, 0, 0, 0, 0, 0))
+    return pack_record(
+        b"SOPM",
+        [
+            pack_subrecord(b"EDID", encode_zstring("SVRFlightOutput2D")),
+            pack_subrecord(b"NAM1", bytes(4)),  # No distance attenuation, reverb, or rumble
+            pack_subrecord(b"MNAM", struct.pack("<I", 1)),
+            pack_subrecord(b"ONAM", mono + left + right),
+        ],
+        form_id=SOUND_OUTPUT_ID,
+    )
+
+
 def generate_esp_bytes() -> bytes:
-    armo_records = [build_armo_record(spec) for spec in FLIGHT_ITEMS]
-    armo_grup = pack_top_grup(b"ARMO", armo_records)
-    # HEDR numRecords counts all non-TES4 records and GRUP headers.
-    num_records = 1 + len(armo_records)
-    next_object_id = max(spec.local_form_id for spec in FLIGHT_ITEMS) + 1
-    tes4 = build_tes4_header(num_records=num_records, next_object_id=next_object_id)
-    return tes4 + armo_grup
+    groups = {
+        b"ARMO": [build_armo_record(spec) for spec in FLIGHT_ITEMS],
+        b"SNDR": [build_sound_descriptor(*spec) for spec in FLIGHT_SOUNDS],
+        b"SOPM": [build_sound_output()],
+    }
+    num_records = sum(1 + len(records) for records in groups.values())
+    tes4 = build_tes4_header(num_records=num_records, next_object_id=0x807)
+    return tes4 + b"".join(pack_top_grup(sig, records) for sig, records in groups.items())
+
+
+def read_group(
+    blob: bytes, offset: int, label: bytes
+) -> tuple[list[tuple[int, dict[bytes, bytes]]], int]:
+    sig, size, actual_label, group_type, _, _, _ = struct.unpack_from("<4sI4siHHI", blob, offset)
+    assert sig == b"GRUP" and actual_label == label and group_type == 0
+    group_end = offset + size
+    assert size >= 24 and group_end <= len(blob)
+    offset += 24
+
+    records = []
+    while offset < group_end:
+        rsig, rsize, flags, form_id, _, _, version, _ = struct.unpack_from("<4sIIIHHHH", blob, offset)
+        assert rsig == label and version == FORM_VERSION and flags == 0
+        offset += 24
+        rec_end = offset + rsize
+        assert rec_end <= group_end, "Record overflows GRUP"
+        subrecords = {}
+        while offset < rec_end:
+            sub_sig, sub_len = struct.unpack_from("<4sH", blob, offset)
+            offset += 6
+            subrecords[sub_sig] = blob[offset : offset + sub_len]
+            offset += sub_len
+        assert offset == rec_end, "Subrecord framing mismatch"
+        records.append((form_id, subrecords))
+
+    return records, group_end
 
 
 def validate_esp_bytes(blob: bytes) -> None:
@@ -225,36 +294,14 @@ def validate_esp_bytes(blob: bytes) -> None:
 
     hedr_ver, hedr_count, hedr_next_id = struct.unpack("<fiI", tes4_subs[b"HEDR"])
     assert abs(hedr_ver - PLUGIN_VERSION) < 1e-5, f"Unexpected HEDR version {hedr_ver}"
-    assert hedr_count == 1 + len(FLIGHT_ITEMS), f"Unexpected HEDR record count {hedr_count}"
-    assert hedr_next_id == 0x803, f"Unexpected nextObjectId {hedr_next_id:#x}"
+    assert hedr_count == 3 + len(FLIGHT_ITEMS) + len(FLIGHT_SOUNDS) + 1
+    assert hedr_next_id == 0x807, f"Unexpected nextObjectId {hedr_next_id:#x}"
     assert tes4_subs[b"MAST"] == b"Skyrim.esm\x00"
 
-    # Parse GRUP ARMO
-    grup_sig, grup_size, grup_label, grup_type, _, _, _ = struct.unpack_from("<4sI4siHHI", blob, offset)
-    assert grup_sig == b"GRUP", f"Expected GRUP, got {grup_sig!r}"
-    assert grup_label == b"ARMO", f"Expected ARMO GRUP, got {grup_label!r}"
-    assert grup_type == 0, f"Expected Top GRUP (0), got {grup_type}"
-    grup_end = offset + grup_size
-    assert grup_end == len(blob), f"GRUP end {grup_end} != file length {len(blob)}"
-    offset += 24
-
-    found_records: list[tuple[int, dict[bytes, bytes]]] = []
-    while offset < grup_end:
-        rsig, rsize, rflags, rfid, _, _, rver, _ = struct.unpack_from("<4sIIIHHHH", blob, offset)
-        assert rsig == b"ARMO", f"Expected ARMO record, got {rsig!r}"
-        assert rver == FORM_VERSION, f"Expected form version {FORM_VERSION}, got {rver}"
-        assert rflags == 0, f"Unexpected ARMO flags {rflags:#x}"
-        offset += 24
-        rec_end = offset + rsize
-        assert rec_end <= grup_end, "ARMO record overflows GRUP"
-        subs: dict[bytes, bytes] = {}
-        while offset < rec_end:
-            sub_sig, sub_len = struct.unpack_from("<4sH", blob, offset)
-            offset += 6
-            subs[sub_sig] = blob[offset : offset + sub_len]
-            offset += sub_len
-        assert offset == rec_end, "ARMO subrecord framing mismatch"
-        found_records.append((rfid, subs))
+    found_records, offset = read_group(blob, offset, b"ARMO")
+    sounds, offset = read_group(blob, offset, b"SNDR")
+    outputs, offset = read_group(blob, offset, b"SOPM")
+    assert offset == len(blob), "Unexpected data at EOF"
 
     assert len(found_records) == len(FLIGHT_ITEMS)
     for spec, (rfid, subs) in zip(FLIGHT_ITEMS, found_records):
@@ -276,6 +323,18 @@ def validate_esp_bytes(blob: bytes) -> None:
         (rating,) = struct.unpack("<i", subs[b"DNAM"])
         assert rating == spec.armor_rating
 
+    assert len(outputs) == 1
+    output_id, output = outputs[0]
+    assert output_id == SOUND_OUTPUT_ID and output[b"MNAM"] == struct.pack("<I", 1)
+    assert len(output[b"ONAM"]) == 24 and output[b"ONAM"][:2] == bytes((100, 100))
+    assert len(sounds) == len(FLIGHT_SOUNDS)
+    for (expected_id, name), (sound_id, sound) in zip(FLIGHT_SOUNDS, sounds):
+        assert sound_id == expected_id
+        assert sound[b"CNAM"] == struct.pack("<I", 0x1EEF540A)
+        assert sound[b"ANAM"] == encode_zstring(rf"Sound\FX\SkyrimVRFlightArmor\{name}.wav")
+        assert sound[b"ONAM"] == struct.pack("<I", output_id)
+        assert sound[b"LNAM"] == bytes(4)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate SkyrimVRFlightArmor.esp")
@@ -293,7 +352,7 @@ def main() -> None:
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(blob)
-    print(f"Generated and validated {args.output} ({len(blob)} bytes, {len(FLIGHT_ITEMS)} ARMO records)")
+    print(f"Generated and validated {args.output} ({len(FLIGHT_ITEMS)} armor items, {len(FLIGHT_SOUNDS)} sounds)")
 
 
 if __name__ == "__main__":

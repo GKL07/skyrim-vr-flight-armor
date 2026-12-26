@@ -533,6 +533,7 @@ namespace FlightArmor
 		}
 
 		if (isBoostTier) {
+			FlightAudio::Tick(dt);
 			const bool moving = isMoving && dirLen > 0.001f;
 			const bool boosting = moving && isSprinting;
 			if (moving) {
@@ -542,7 +543,7 @@ namespace FlightArmor
 				if (boosting && !boostSprinting_) {
 					effects_.PlaySonicBoom(flightDirection);
 				}
-				FlightAudio::UpdateWind(airspeed / (cfg.baseSpeed * kBoostCruise), boosting);
+				FlightAudio::UpdateWind(airspeed / (cfg.baseSpeed * kBoostCruise), boosting, dt);
 				effects_.Update(*a_player, *controller, flightDirection, airspeed, boosting, dt);
 			} else {
 				FlightAudio::StopWind();

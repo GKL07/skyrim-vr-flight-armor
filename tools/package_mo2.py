@@ -12,6 +12,10 @@ EFFECT_ASSETS = (
     "Meshes/SkyrimVRFlightArmor/Wind.nif",
     "Meshes/SkyrimVRFlightArmor/Shockwave.nif",
     "Textures/SkyrimVRFlightArmor/White.dds",
+    "Textures/SkyrimVRFlightArmor/FlatNormal.dds",
+    "Sound/FX/SkyrimVRFlightArmor/Wind.wav",
+    "Sound/FX/SkyrimVRFlightArmor/Gust.wav",
+    "Sound/FX/SkyrimVRFlightArmor/Boom.wav",
 )
 
 REQUIRED_ENTRIES = {

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(
 	SkyrimVRFlightArmor
-	VERSION 1.2.1
+	VERSION 1.2.2
 	LANGUAGES CXX
 )
 
@@ -23,10 +23,6 @@ set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 
 add_subdirectory("${COMMONLIB_DIR}" commonlib)
 
-# Isolate XAudio2 from CommonLib's Windows 7 target definitions.
-add_library(FlightAudio OBJECT src/FlightAudio.cpp src/FlightAudio.h)
-target_compile_definitions(FlightAudio PRIVATE NOMINMAX WINVER=0x0A00 _WIN32_WINNT=0x0A00)
-
 add_commonlibsse_plugin(
 	${PROJECT_NAME}
 	AUTHOR "GKL07"
@@ -35,6 +31,8 @@ add_commonlibsse_plugin(
 	SOURCES
 		src/Config.cpp
 		src/Config.h
+		src/FlightAudio.cpp
+		src/FlightAudio.h
 		src/FlightController.cpp
 		src/FlightController.h
 		src/FlightEffects.cpp
@@ -43,8 +41,6 @@ add_commonlibsse_plugin(
 		src/FlightVisuals.h
 		src/main.cpp
 )
-
-target_link_libraries(${PROJECT_NAME} PRIVATE FlightAudio xaudio2)
 
 target_include_directories(
 	${PROJECT_NAME}
