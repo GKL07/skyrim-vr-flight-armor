@@ -7,7 +7,7 @@ The generated plugin defines three invisible clothing items on Biped Slot 60
   - 0x000801 (SVRFlightVRx2): "Flight VR x2" (2x flight speed)
   - 0x000802 (SVRFlightVRx5): "Flight VR x5" (5x flight speed, 8x sprint)
 
-The ESP also provides sound descriptors for the x5 effects. It contains no
+The ESP also provides x5 audio and a visual explosion template. It contains no
 Papyrus scripts, quests, or magic effects.
 """
 
@@ -91,6 +91,8 @@ FLIGHT_ITEMS: tuple[ArmorSpec, ...] = (
 )
 
 SOUND_OUTPUT_ID = LOCAL_MASTER_PREFIX | 0x803
+EXPLOSION_ID = LOCAL_MASTER_PREFIX | 0x808
+SPATIAL_OUTPUT_ID = LOCAL_MASTER_PREFIX | 0x809
 FLIGHT_SOUNDS = (
     (LOCAL_MASTER_PREFIX | 0x804, "Wind"),
     (LOCAL_MASTER_PREFIX | 0x805, "Gust"),
@@ -197,6 +199,38 @@ def build_armo_record(spec: ArmorSpec) -> bytes:
     return pack_record(b"ARMO", subrecords, flags=0, form_id=spec.disk_form_id)
 
 
+def build_explosion() -> bytes:
+    # EXPL DATA (TES5 Form 44). The DLL supplies the loaded Fireball model and
+    # light. Zero native damage and force keep the filtered damage pass in charge.
+    flags = (1 << 1) | (1 << 6) | (1 << 8)  # World orientation, no IMAD or vibration
+    return pack_record(
+        b"EXPL",
+        [
+            pack_subrecord(b"EDID", encode_zstring("SVRFlightImpactExplosion")),
+            pack_subrecord(b"OBND", struct.pack("<6h", -1, -1, -1, 1, 1, 1)),
+            pack_subrecord(b"DATA", struct.pack("<6I5f2I", *([0] * 6), 0, 0, 320, 0, 0, flags, 2)),
+        ],
+        form_id=EXPLOSION_ID,
+    )
+
+
+def build_spatial_output() -> bytes:
+    return pack_record(
+        b"SOPM",
+        [
+            pack_subrecord(b"EDID", encode_zstring("SVRFlightOutput3D")),
+            pack_subrecord(b"NAM1", bytes((1, 0, 0, 12))),
+            pack_subrecord(b"MNAM", struct.pack("<I", 0)),  # HRTF
+            pack_subrecord(b"ANAM", struct.pack("<4xff5B3x", 256, 4096, 100, 80, 50, 20, 0)),
+        ],
+        form_id=SPATIAL_OUTPUT_ID,
+    )
+
+
+def sound_output_id(name: str) -> int:
+    return SPATIAL_OUTPUT_ID if name in ("Boom", "Impact") else SOUND_OUTPUT_ID
+
+
 def build_sound_descriptor(form_id: int, name: str) -> bytes:
     path = rf"Sound\FX\SkyrimVRFlightArmor\{name}.wav"
     return pack_record(
@@ -205,7 +239,7 @@ def build_sound_descriptor(form_id: int, name: str) -> bytes:
             pack_subrecord(b"EDID", encode_zstring(f"SVRFlight{name}Sound")),
             pack_subrecord(b"CNAM", struct.pack("<I", 0x1EEF540A)),  # Standard Sound
             pack_subrecord(b"ANAM", encode_zstring(path)),
-            pack_subrecord(b"ONAM", struct.pack("<I", SOUND_OUTPUT_ID)),
+            pack_subrecord(b"ONAM", struct.pack("<I", sound_output_id(name))),
             pack_subrecord(b"LNAM", bytes(4)),  # Finite one-shot
             pack_subrecord(b"BNAM", struct.pack("<bbBBH", 0, 0, 128, 0, 0)),
         ],
@@ -233,11 +267,12 @@ def build_sound_output() -> bytes:
 def generate_esp_bytes() -> bytes:
     groups = {
         b"ARMO": [build_armo_record(spec) for spec in FLIGHT_ITEMS],
+        b"EXPL": [build_explosion()],
         b"SNDR": [build_sound_descriptor(*spec) for spec in FLIGHT_SOUNDS],
-        b"SOPM": [build_sound_output()],
+        b"SOPM": [build_sound_output(), build_spatial_output()],
     }
     num_records = sum(1 + len(records) for records in groups.values())
-    tes4 = build_tes4_header(num_records=num_records, next_object_id=0x808)
+    tes4 = build_tes4_header(num_records=num_records, next_object_id=0x80A)
     return tes4 + b"".join(pack_top_grup(sig, records) for sig, records in groups.items())
 
 
@@ -295,11 +330,15 @@ def validate_esp_bytes(blob: bytes) -> None:
 
     hedr_ver, hedr_count, hedr_next_id = struct.unpack("<fiI", tes4_subs[b"HEDR"])
     assert abs(hedr_ver - PLUGIN_VERSION) < 1e-5, f"Unexpected HEDR version {hedr_ver}"
-    assert hedr_count == 3 + len(FLIGHT_ITEMS) + len(FLIGHT_SOUNDS) + 1
-    assert hedr_next_id == 0x808, f"Unexpected nextObjectId {hedr_next_id:#x}"
+    assert hedr_count == 4 + len(FLIGHT_ITEMS) + len(FLIGHT_SOUNDS) + 3
+    assert hedr_next_id == 0x80A, f"Unexpected nextObjectId {hedr_next_id:#x}"
     assert tes4_subs[b"MAST"] == b"Skyrim.esm\x00"
 
     found_records, offset = read_group(blob, offset, b"ARMO")
+    explosions, offset = read_group(blob, offset, b"EXPL")
+    assert len(explosions) == 1 and explosions[0][0] == EXPLOSION_ID
+    explosion = struct.unpack("<6I5f2I", explosions[0][1][b"DATA"])
+    assert explosion == (0,) * 8 + (320, 0, 0, 0x142, 2)
     sounds, offset = read_group(blob, offset, b"SNDR")
     outputs, offset = read_group(blob, offset, b"SOPM")
     assert offset == len(blob), "Unexpected data at EOF"
@@ -324,7 +363,10 @@ def validate_esp_bytes(blob: bytes) -> None:
         (rating,) = struct.unpack("<i", subs[b"DNAM"])
         assert rating == spec.armor_rating
 
-    assert len(outputs) == 1
+    assert len(outputs) == 2
+    spatial_id, spatial = outputs[1]
+    assert spatial_id == SPATIAL_OUTPUT_ID and spatial[b"MNAM"] == bytes(4)
+    assert struct.unpack("<4xff5B3x", spatial[b"ANAM"]) == (256, 4096, 100, 80, 50, 20, 0)
     output_id, output = outputs[0]
     assert output_id == SOUND_OUTPUT_ID and output[b"MNAM"] == struct.pack("<I", 1)
     assert len(output[b"ONAM"]) == 24 and output[b"ONAM"][:2] == bytes((100, 100))
@@ -333,7 +375,7 @@ def validate_esp_bytes(blob: bytes) -> None:
         assert sound_id == expected_id
         assert sound[b"CNAM"] == struct.pack("<I", 0x1EEF540A)
         assert sound[b"ANAM"] == encode_zstring(rf"Sound\FX\SkyrimVRFlightArmor\{name}.wav")
-        assert sound[b"ONAM"] == struct.pack("<I", output_id)
+        assert sound[b"ONAM"] == struct.pack("<I", sound_output_id(name))
         assert sound[b"LNAM"] == bytes(4)
 
 

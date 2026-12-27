@@ -7,8 +7,8 @@ namespace FlightArmor
 	class FlightVisuals
 	{
 	public:
-		void StartSonicBoom(const RE::NiPoint3& a_direction);
-		void StartImpact(const RE::NiPoint3& a_position, const RE::NiPoint3& a_normal, const RE::NiPoint3& a_approach);
+		void StartSonicBoom(const RE::NiPoint3& a_position, const RE::NiPoint3& a_direction);
+		void StartImpact(const RE::NiPoint3& a_position, const RE::NiPoint3& a_normal);
 		void Update(RE::PlayerCharacter& a_player, float a_windStrength, float a_dt);
 		void Reset();
 
@@ -32,15 +32,13 @@ namespace FlightArmor
 			bool active{};
 		};
 
-		void DrawSonicBoom(RE::NiNode& a_root, const RE::NiPoint3& a_eye, float a_dt);
-		void DrawImpact(RE::NiNode& a_root, const RE::NiPoint3& a_eye, float a_dt);
+		void DrawSonicBoom(RE::NiNode& a_root, float a_dt);
+		void DrawImpact(RE::NiNode& a_root, float a_dt);
 
 		std::array<Model, 2> wind_;
 		Burst sonic_;
 		Burst impact_;
 		Model pressure_;
-		RE::NiPoint3 approach_{};
-		RE::NiPoint3 pressureOrigin_{};
 		float windPhase_{};
 		float windStrength_{};
 		bool windVisible_{};

@@ -124,29 +124,29 @@ namespace FlightArmor
 		}
 	}
 
-	void FlightVisuals::StartSonicBoom(const RE::NiPoint3& a_direction)
+	void FlightVisuals::StartSonicBoom(const RE::NiPoint3& a_position, const RE::NiPoint3& a_direction)
 	{
+		sonic_.position = a_position;
 		sonic_.direction = a_direction;
 		sonic_.time = 0.0f;
 		sonic_.active = true;
 	}
 
 	void FlightVisuals::StartImpact(
-		const RE::NiPoint3& a_position, const RE::NiPoint3& a_normal, const RE::NiPoint3& a_approach)
+		const RE::NiPoint3& a_position, const RE::NiPoint3& a_normal)
 	{
 		impact_.position = a_position;
 		impact_.direction = a_normal;
-		approach_ = a_approach;
 		impact_.time = 0.0f;
 		impact_.active = true;
 	}
 
-	void FlightVisuals::DrawSonicBoom(RE::NiNode& a_root, const RE::NiPoint3& a_eye, float a_dt)
+	void FlightVisuals::DrawSonicBoom(RE::NiNode& a_root, float a_dt)
 	{
 		if (!sonic_.active) {
 			return;
 		}
-		const float t = sonic_.time / 0.64f;
+		const float t = sonic_.time / 1.10f;
 		if (t >= 1.0f || !sonic_.model.Load(kWaveMesh)) {
 			sonic_.model.Detach();
 			sonic_.active = false;
@@ -155,13 +155,13 @@ namespace FlightArmor
 		const float expansion = t * (2.0f - t);
 		RE::NiTransform pose;
 		pose.rotate = OrientEffect(sonic_.direction);
-		pose.translate = a_eye + sonic_.direction * (135.0f + 155.0f * expansion);
-		pose.scale = 0.56f + 1.38f * expansion;
+		pose.translate = sonic_.position;
+		pose.scale = 0.56f + 3.1f * expansion;
 		sonic_.model.Place(a_root, pose, 0.48f * BurstAlpha(t));
 		sonic_.time += a_dt;
 	}
 
-	void FlightVisuals::DrawImpact(RE::NiNode& a_root, const RE::NiPoint3& a_eye, float a_dt)
+	void FlightVisuals::DrawImpact(RE::NiNode& a_root, float a_dt)
 	{
 		if (!impact_.active) {
 			return;
@@ -174,37 +174,25 @@ namespace FlightArmor
 			return;
 		}
 
-		// Spread along the contact plane. The old ring travelled out of the
-		// surface by up to 102 units, often crossing behind the headset.
+		// Both layers spread along the struck surface, including sloped ground.
+		const auto rotation = OrientEffect(impact_.direction);
 		if (impact_.model.Load(kImpactMesh)) {
 			RE::NiTransform dust;
-			dust.rotate = OrientEffect(impact_.direction);
-			dust.translate = impact_.position + impact_.direction * 2.0f;
-			dust.translate.z -= 24.0f * t * t;
-			dust.scale = 0.09f + 1.27f * t * (2.0f - t);
+			dust.rotate = rotation;
+			dust.translate = impact_.position + impact_.direction * (3.0f + 36.0f * t * (1.0f - t));
+			dust.translate.z -= 18.0f * t * t * (1.0f - std::abs(impact_.direction.z));
+			dust.scale = 0.09f + 1.65f * t * (2.0f - t);
 			impact_.model.Place(a_root, dust, BurstAlpha(t));
 		}
-
-		// A contact can be below the player's eyes or inside the VR near plane.
-		// Anchor the initial compression front once along the incoming velocity.
-		// It has its own comfortable stereo depth and never tracks head turns.
-		const float pulse = impact_.time / 0.46f;
+		const float pulse = impact_.time / 0.66f;
 		if (pulse < 1.0f && pressure_.Load(kPressureMesh)) {
-			if (impact_.time == 0.0f) {
-				pressureOrigin_ = a_eye + approach_ * 112.0f;
-			}
 			RE::NiTransform wave;
-			wave.rotate = OrientEffect(approach_);
-			wave.translate = pressureOrigin_;
-			wave.scale = 0.18f + 2.2f * pulse * (2.0f - pulse);
-			pressure_.Place(a_root, wave, 0.64f * BurstAlpha(pulse));
+			wave.rotate = rotation;
+			wave.translate = impact_.position + impact_.direction * 4.0f;
+			wave.scale = 0.16f + 4.5f * pulse * (2.0f - pulse);
+			pressure_.Place(a_root, wave, 0.54f * BurstAlpha(pulse));
 		} else {
 			pressure_.Detach();
-		}
-		if (impact_.time == 0.0f) {
-			logger::info("Flight impact burst (surface={}, pressure={}, eye to contact plane={:.1f} units).",
-				static_cast<bool>(impact_.model.node), static_cast<bool>(pressure_.node),
-				(a_eye - impact_.position).Dot(impact_.direction));
 		}
 		impact_.time += a_dt;
 	}
@@ -252,8 +240,8 @@ namespace FlightArmor
 			windVisible_ = false;
 		}
 
-		DrawSonicBoom(*root, eye, a_dt);
-		DrawImpact(*root, eye, a_dt);
+		DrawSonicBoom(*root, a_dt);
+		DrawImpact(*root, a_dt);
 	}
 
 	void FlightVisuals::Reset()

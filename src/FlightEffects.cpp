@@ -3,6 +3,9 @@
 #include "Config.h"
 #include "FlightAudio.h"
 
+#include <RE/B/BGSExplosion.h>
+#include <RE/B/BGSProjectile.h>
+#include <RE/B/BSTempEffectParticle.h>
 #include <RE/B/bhkCharProxyController.h>
 #include <RE/B/bhkWorld.h>
 #include <RE/H/hkpCharacterProxy.h>
@@ -17,7 +20,41 @@ namespace FlightArmor
 {
 	namespace
 	{
-		constexpr float kBlastRadius = 240.0f;
+		constexpr float kBlastRadius = 320.0f;
+		RE::BGSExplosion* flightExplosion{};
+
+		const RE::BGSExplosion* GetExplosionSource(RE::TESDataHandler& a_data)
+		{
+			// Resolve the installed spell's visual, including mesh replacers.
+			if (auto* spell = a_data.LookupForm<RE::SpellItem>(0x12FD0, "Skyrim.esm")) {
+				for (const auto* effect : spell->effects) {
+					if (!effect || !effect->baseEffect) {
+						continue;
+					}
+					const auto& magic = effect->baseEffect->data;
+					const auto* projectile = magic.projectileBase;
+					auto* source = projectile ? projectile->data.explosionType : nullptr;
+					for (const auto* candidate : { source, magic.explosion }) {
+						if (candidate && candidate->GetModel() && *candidate->GetModel()) {
+							return candidate;
+						}
+					}
+				}
+			}
+			// Spell overhauls may replace the projectile or remove its explosion.
+			for (const auto* candidate : a_data.GetFormArray<RE::BGSExplosion>()) {
+				if (candidate && candidate->GetFormID() < 0x01000000 && candidate->GetModel()) {
+					std::string path{ candidate->GetModel() };
+					std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) {
+						return static_cast<char>(std::tolower(c));
+					});
+					if (path.find("fireball") != std::string::npos) {
+						return candidate;
+					}
+				}
+			}
+			return nullptr;
+		}
 
 		// Public SKSE messaging ABI of Dismembering Framework API 1.0.2.
 		// https://github.com/Seb263/SkyrimSE_DismemberingFramework/blob/master/src/API.h
@@ -59,7 +96,7 @@ namespace FlightArmor
 			return { components[0], components[1], components[2] };
 		}
 
-		bool IsWall(RE::COL_LAYER a_layer)
+		bool IsSolidSurface(RE::COL_LAYER a_layer)
 		{
 			switch (a_layer) {
 			case RE::COL_LAYER::kStatic:
@@ -94,7 +131,9 @@ namespace FlightArmor
 					return std::nullopt;
 				}
 				actorHandle = actor->GetHandle();
-			} else if (!IsWall(layer) || std::abs(a_normal.z) > 0.75f) {
+			} else if (!IsSolidSurface(layer) || a_normal.z < -0.75f ||
+			           (a_normal.z > 0.75f && a_direction.z > -0.55f)) {
+				// A dive can strike a floor. Horizontal travel over uneven ground cannot.
 				return std::nullopt;
 			}
 
@@ -140,9 +179,16 @@ namespace FlightArmor
 
 			// A short fallback probe covers controllers without a contact manifold.
 			const float reach = std::clamp(a_controller.radius / a_worldScale + 8.0f, 27.0f, 42.0f);
-			for (const float height : { 64.0f, 35.0f, 92.0f }) {
+			for (const float height : { 10.0f, 64.0f, 35.0f, 92.0f }) {
+				// Controller position is at the feet. Only probe below the feet
+				// during a steep descent that lost forward velocity.
+				const bool downward = height == 10.0f;
+				if (downward && a_direction.z > -0.55f) {
+					continue;
+				}
 				const auto start = a_position + RE::NiPoint3{ 0.0f, 0.0f, height };
-				const auto end = start + a_direction * reach;
+				const auto end = downward ? a_position - RE::NiPoint3{ 0.0f, 0.0f, 12.0f } :
+				                            start + a_direction * reach;
 				RE::hkpWorldRayCastInput input{};
 				input.from = RE::hkVector4(start * a_worldScale);
 				input.to = RE::hkVector4(end * a_worldScale);
@@ -170,9 +216,19 @@ namespace FlightArmor
 			RE::Actor& a_target, RE::PlayerCharacter& a_player, const RE::NiPoint3& a_position,
 			const RE::NiPoint3& a_direction, float a_damage, bool a_direct)
 		{
-			a_target.HandleHealthDamage(&a_player, -a_damage);
-			const bool fatal = a_target.IsDead();
-			if (!dismembering || (!a_direct && !fatal)) {
+			auto* values = a_target.AsActorValueOwner();
+			if (!values) {
+				return;
+			}
+			// Apply positive health damage with normal difficulty scaling and
+			// player attribution. Only pass confirmed health loss to the framework.
+			const float before = values->GetActorValue(RE::ActorValue::kHealth);
+			const bool result = a_target.DoDamage(a_damage, &a_player, false);
+			const float after = values->GetActorValue(RE::ActorValue::kHealth);
+			const bool fatal = a_target.IsDead() || after <= 0.0f;
+			logger::info("Flight damage target={:08X} direct={} requested={:.1f} health={:.1f}->{:.1f} result={} fatal={}",
+				a_target.GetFormID(), a_direct, a_damage, before, after, result, fatal);
+			if (after >= before || !dismembering || (!a_direct && !fatal)) {
 				return;
 			}
 
@@ -181,8 +237,8 @@ namespace FlightArmor
 			hit.aggressor = a_player.GetHandle();
 			hit.hitPosition = a_position;
 			hit.hitDirection = a_direction;
-			hit.totalDamage = a_damage;
-			hit.physicalDamage = a_damage;
+			hit.totalDamage = before - after;
+			hit.physicalDamage = hit.totalDamage;
 			hit.flags.set(RE::HitData::Flag::kExplosion);
 			if (fatal) {
 				hit.flags.set(RE::HitData::Flag::kFatal);
@@ -193,7 +249,28 @@ namespace FlightArmor
 			dismembering->Dismember(&a_target, nearestNode, &a_player, nullptr, &params);
 		}
 
-		void QueueImpactDamage(
+		void SpawnExplosion(RE::PlayerCharacter& a_player, const Impact& a_impact)
+		{
+			auto* data = RE::TESDataHandler::GetSingleton();
+			if (!data || !flightExplosion || !Config::Get().speedVisuals) {
+				return;
+			}
+			const auto position = a_impact.position + a_impact.normal * 6.0f;
+			auto* cell = a_player.GetParentCell();
+			// Use the same non-persistent placement path as PlaceObjectAtMe, but
+			// place the explosion at the contact instead of the player's feet.
+			const auto handle = data->CreateReferenceAtLocation(flightExplosion, position, RE::NiPoint3{},
+				cell, a_player.GetWorldspace(), nullptr, nullptr, RE::ObjectRefHandle{}, false, true);
+			if (handle) {
+				logger::info("Flight impact placed native explosion.");
+			} else {
+				const auto* particle = RE::BSTempEffectParticle::Spawn(cell, 1.6f, flightExplosion->GetModel(),
+					RE::NiMatrix3{}, position, 1.0f, 0, nullptr);
+				logger::info("Flight explosion returned no handle. Particle fallback={}.", particle != nullptr);
+			}
+		}
+
+		void QueueImpact(
 			RE::PlayerCharacter& a_player, const Impact& a_impact, float a_power, const RE::NiPoint3& a_direction)
 		{
 			auto* tasks = SKSE::GetTaskInterface();
@@ -209,9 +286,12 @@ namespace FlightArmor
 					return;
 				}
 
+				SpawnExplosion(*player, impact);
 				const auto directTarget = impact.target.get();
 				if (directTarget && CanDamage(*directTarget, *player)) {
-					DamageActor(*directTarget, *player, impact.position, a_direction, 110.0f * a_power, true);
+					DamageActor(*directTarget, *player, impact.position, a_direction, 140.0f * a_power, true);
+				} else if (impact.target) {
+					logger::info("Flight direct target unavailable or exempt from impact damage.");
 				}
 
 				// Collect handles before damage or dismemberment can modify the active references.
@@ -232,13 +312,14 @@ namespace FlightArmor
 					}
 					return RE::BSContainer::ForEachResult::kContinue;
 				});
+				logger::info("Flight blast eligible nearby hostiles={}.", count);
 				for (std::size_t i = 0; i < count; ++i) {
 					if (const auto actor = nearby[i].get(); actor && CanDamage(*actor, *player)) {
 						const auto center = actor->GetPosition() + RE::NiPoint3{ 0.0f, 0.0f, 58.0f };
 						const auto offset = center - impact.position;
 						const float distance = offset.Length();
 						if (distance < kBlastRadius) {
-							const float damage = 56.0f * a_power * (1.0f - distance / kBlastRadius);
+							const float damage = 95.0f * a_power * (1.0f - distance / kBlastRadius);
 							const auto direction = distance > 0.01f ? offset / distance : a_direction;
 							DamageActor(*actor, *player, center, direction, damage, false);
 						}
@@ -246,6 +327,24 @@ namespace FlightArmor
 				}
 			});
 		}
+	}
+
+	void FlightEffects::InitializeExplosion(RE::TESDataHandler& a_data, std::string_view a_plugin)
+	{
+		auto* visual = a_data.LookupForm<RE::BGSExplosion>(0x808, a_plugin);
+		const auto* source = GetExplosionSource(a_data);
+		if (!visual || !source) {
+			logger::warn("Flight explosion unavailable (template={}, Fireball visual={}).",
+				visual != nullptr, source != nullptr);
+			return;
+		}
+		// Only modify our own EXPL. Do not copy the spell, damage, force, audio,
+		// image-space effects or spawned projectiles from the source explosion.
+		visual->SetModel(source->GetModel());
+		visual->data.light = source->data.light;
+		flightExplosion = visual;
+		logger::info("Flight impact explosion ready (source={:08X}, model='{}').",
+			source->GetFormID(), visual->GetModel());
 	}
 
 	void FlightEffects::ConnectDismemberingFramework()
@@ -290,12 +389,13 @@ namespace FlightArmor
 		}
 	}
 
-	void FlightEffects::PlaySonicBoom(const RE::NiPoint3& a_direction)
+	void FlightEffects::PlaySonicBoom(RE::PlayerCharacter& a_player, const RE::NiPoint3& a_direction)
 	{
 		logger::info("Flight x5 sonic boost engaged.");
-		FlightAudio::PlaySonicBoom();
+		const auto origin = a_player.GetPosition() + RE::NiPoint3{ 0.0f, 0.0f, 82.0f } - a_direction * 96.0f;
+		FlightAudio::PlaySonicBoom(origin);
 		if (Config::Get().speedVisuals) {
-			visuals_.StartSonicBoom(a_direction);
+			visuals_.StartSonicBoom(origin, a_direction);
 		}
 	}
 
@@ -350,13 +450,13 @@ namespace FlightArmor
 					impactLatched_ = true;
 					impactCooldown_ = 0.85f;
 					recentVelocity_ = {};
-					logger::info("Flight x5 impact at {:.1f} m/s (NPC={}).",
-						approachSpeed, static_cast<bool>(impact->target));
-					FlightAudio::PlayImpact();
+					logger::info("Flight x5 impact at {:.1f} m/s (NPC={}, normal Z={:.2f}).",
+						approachSpeed, static_cast<bool>(impact->target), impact->normal.z);
+					FlightAudio::PlayImpact(impact->position);
 					if (cfg.speedVisuals) {
-						visuals_.StartImpact(impact->position, impact->normal, a_direction);
+						visuals_.StartImpact(impact->position, impact->normal);
 					}
-					QueueImpactDamage(a_player, *impact, power, a_direction);
+					QueueImpact(a_player, *impact, power, a_direction);
 				}
 			}
 		}

@@ -44,18 +44,21 @@ def boom(duration, noise):
 
 
 def impact(duration, noise):
-    """A short pressure thump with a scattering of grit and a decaying rumble."""
+    """Broadband detonation, two diffuse reflections, and a low rolling tail."""
     rng = random.Random(23)
-    grains = [(rng.uniform(0.035, 0.38), rng.uniform(0.025, 0.085)) for _ in range(24)]
+    deep = mid = 0.0
+    burst = []
     for i in range(round(RATE * duration)):
         t = i / RATE
         low, high = next(noise)
-        envelope = min(1.0, t / 0.002, (duration - t) / 0.07)
-        thump = math.sin(math.tau * 57.0 * t + 3.6 * (1.0 - math.exp(-135.0 * t)))
-        grit = sum(gain * math.exp(-185.0 * (t - start)) for start, gain in grains if t >= start)
-        crack = high * (0.24 * math.exp(-68.0 * t) + grit)
-        rumble = low * (0.85 * math.exp(-6.5 * t) + 0.22 * math.exp(-3.8 * t))
-        yield envelope * (0.36 * thump * math.exp(-13.0 * t) + crack + rumble)
+        deep += 0.014 * (low - deep)
+        mid += 0.18 * (high - mid)
+        attack = min(1.0, t / 0.002)
+        front = (0.55 * high + 1.25 * mid) * math.exp(-32.0 * t)
+        roar = 2.0 * low * math.exp(-6.0 * t) + 3.4 * deep * math.exp(-2.8 * t)
+        burst.append(attack * (front + roar))
+        echo = sum(burst[i - lag] * gain for lag, gain in ((3267, .32), (7381, .21)) if i >= lag)
+        yield 0.74 * math.tanh(burst[-1] + echo + rng.uniform(-.03, .03) * attack * math.exp(-4*t)) * min(1.0, (duration - t) / .15)
 
 
 def write_sound(path, samples):
@@ -73,7 +76,7 @@ def main():
     write_sound(output / "Wind.wav", wind(0.62, noise_stream()))
     write_sound(output / "Gust.wav", wind(0.44, noise_stream(), gust=True))
     write_sound(output / "Boom.wav", boom(0.78, noise_stream()))
-    write_sound(output / "Impact.wav", impact(0.84, noise_stream()))
+    write_sound(output / "Impact.wav", impact(1.48, noise_stream()))
 
 
 if __name__ == "__main__":

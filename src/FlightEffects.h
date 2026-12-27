@@ -7,10 +7,11 @@ namespace FlightArmor
 	class FlightEffects
 	{
 	public:
+		static void InitializeExplosion(RE::TESDataHandler& a_data, std::string_view a_plugin);
 		static void ConnectDismemberingFramework();
 		void Reset();
 		void UpdateIdle(RE::PlayerCharacter& a_player, float a_dt);
-		void PlaySonicBoom(const RE::NiPoint3& a_direction);
+		void PlaySonicBoom(RE::PlayerCharacter& a_player, const RE::NiPoint3& a_direction);
 		void Update(
 			RE::PlayerCharacter& a_player, RE::bhkCharacterController& a_controller,
 			const RE::NiPoint3& a_direction, float a_commandSpeed, float a_dt);

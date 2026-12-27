@@ -34,7 +34,8 @@ namespace FlightArmor::FlightAudio
 			a_handle = RE::BSSoundHandle{};
 		}
 
-		bool Play(RE::BSSoundHandle& a_handle, RE::BGSSoundDescriptorForm& a_sound, float a_gain)
+		bool Play(RE::BSSoundHandle& a_handle, RE::BGSSoundDescriptorForm& a_sound, float a_gain,
+			const RE::NiPoint3* a_position = nullptr)
 		{
 			auto* manager = RE::BSAudioManager::GetSingleton();
 			if (!manager) {
@@ -44,6 +45,9 @@ namespace FlightArmor::FlightAudio
 			Stop(a_handle);
 			if (!manager->GetSoundHandle(a_handle, &a_sound)) {
 				return false;
+			}
+			if (a_position && !a_handle.SetPosition(*a_position)) {
+				logger::warn("Skyrim rejected the flight sound position.");
 			}
 			a_handle.SetVolume(a_gain * volume);
 			return a_handle.Play();
@@ -77,10 +81,10 @@ namespace FlightArmor::FlightAudio
 		}
 	}
 
-	void PlaySonicBoom()
+	void PlaySonicBoom(const RE::NiPoint3& a_position)
 	{
 		if (volume > 0.0f && boomSound) {
-			if (Play(boom, *boomSound, 1.0f)) {
+			if (Play(boom, *boomSound, 1.0f, &a_position)) {
 				logger::info("Flight boom sound queued by Skyrim audio.");
 				boomCheckTime = 0.16f;
 			} else {
@@ -89,14 +93,14 @@ namespace FlightArmor::FlightAudio
 		}
 	}
 
-	void PlayImpact()
+	void PlayImpact(const RE::NiPoint3& a_position)
 	{
 		if (volume <= 0.0f) {
 			return;
 		}
-		if (!impactSound || !Play(impact, *impactSound, 0.92f)) {
+		if (!impactSound || !Play(impact, *impactSound, 0.82f, &a_position)) {
 			logger::warn("Flight impact sound unavailable. Falling back to the boost sound.");
-			PlaySonicBoom();
+			PlaySonicBoom(a_position);
 		}
 	}
 

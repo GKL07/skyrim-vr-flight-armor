@@ -63,6 +63,9 @@ namespace FlightArmor
 			}
 		}
 
+		if (items_.back().armor && Config::Get().speedVisuals && Config::Get().impactDamage) {
+			FlightEffects::InitializeExplosion(*dataHandler, kPluginName);
+		}
 		if (items_.back().armor && !FlightAudio::Initialize(Config::Get().boostEffectsVolume)) {
 			logger::warn("Flight VR x5 sound effects unavailable. Flight remains enabled.");
 		}
@@ -541,7 +544,7 @@ namespace FlightArmor
 				const auto flightDirection = SafeNormalize(currentVelocity_, direction);
 				const float airspeed = currentVelocity_.Length();
 				if (boosting && !boostSprinting_) {
-					effects_.PlaySonicBoom(flightDirection);
+					effects_.PlaySonicBoom(*a_player, flightDirection);
 				}
 				effects_.Update(*a_player, *controller, flightDirection, airspeed, dt);
 			} else {

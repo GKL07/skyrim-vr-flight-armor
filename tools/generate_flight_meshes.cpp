@@ -138,7 +138,7 @@ namespace
 		return mesh;
 	}
 
-	void WriteMesh(const std::filesystem::path& path, const Mesh& mesh, bool depthTest = true)
+	void WriteMesh(const std::filesystem::path& path, const Mesh& mesh)
 	{
 		NifFile nif;
 		nif.Create(NiVersion::getSSE());
@@ -158,10 +158,7 @@ namespace
 		shader->SetEmissiveColor({ 0.85f, 0.90f, 0.94f, 1.0f });
 		shader->SetEmissiveMultiple(0.52f);
 		shader->SetSpecularStrength(0.0f);
-		shader->shaderFlags1 = SLSF1_VERTEX_ALPHA | SLSF1_OWN_EMIT;
-		if (depthTest) {
-			shader->shaderFlags1 |= SLSF1_ZBUFFER_TEST;
-		}
+		shader->shaderFlags1 = SLSF1_VERTEX_ALPHA | SLSF1_OWN_EMIT | SLSF1_ZBUFFER_TEST;
 		shader->shaderFlags2 = SLSF2_VERTEX_COLORS | SLSF2_DOUBLE_SIDED;
 		auto alpha = std::make_unique<NiAlphaProperty>();
 		alpha->flags = 1 | (6 << 1) | (7 << 5);  // Blend source alpha over the scene.
@@ -223,8 +220,7 @@ int main(int argc, char** argv)
 	WriteMesh(meshes / "WindB.nif", MakeWind(17));
 	WriteMesh(meshes / "Shockwave.nif", MakeShockwave(false));
 	WriteMesh(meshes / "Impact.nif", MakeImpact());
-	// Only the brief close-contact pressure cue bypasses scene depth.
-	WriteMesh(meshes / "Pressure.nif", MakeShockwave(true), false);
+	WriteMesh(meshes / "Pressure.nif", MakeShockwave(true));
 	WriteTexture(data / "Textures/SkyrimVRFlightArmor/White.dds", 0xFFFF);
 	WriteTexture(data / "Textures/SkyrimVRFlightArmor/FlatNormal.dds", 0x841F);
 }
