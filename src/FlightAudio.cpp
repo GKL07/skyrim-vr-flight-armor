@@ -13,9 +13,12 @@ namespace FlightArmor::FlightAudio
 		RE::BGSSoundDescriptorForm* windSound{};
 		RE::BGSSoundDescriptorForm* gustSound{};
 		RE::BGSSoundDescriptorForm* boomSound{};
+		RE::BGSSoundDescriptorForm* impactSound{};
 		std::array<RE::BSSoundHandle, 2> wind;
 		RE::BSSoundHandle gust;
 		RE::BSSoundHandle boom;
+		RE::BSSoundHandle impact;
+		float windGain{};
 		float volume{};
 		float nextWindTime{};
 		float boomCheckTime{};
@@ -61,9 +64,10 @@ namespace FlightArmor::FlightAudio
 		windSound = data->LookupForm<RE::BGSSoundDescriptorForm>(0x804, plugin);
 		gustSound = data->LookupForm<RE::BGSSoundDescriptorForm>(0x805, plugin);
 		boomSound = data->LookupForm<RE::BGSSoundDescriptorForm>(0x806, plugin);
-		logger::info("Flight x5 game audio descriptors resolved (wind={}, gust={}, boom={}).",
-			windSound != nullptr, gustSound != nullptr, boomSound != nullptr);
-		return windSound && gustSound && boomSound;
+		impactSound = data->LookupForm<RE::BGSSoundDescriptorForm>(0x807, plugin);
+		logger::info("Flight x5 game audio descriptors resolved (wind={}, gust={}, boom={}, impact={}).",
+			windSound != nullptr, gustSound != nullptr, boomSound != nullptr, impactSound != nullptr);
+		return windSound && gustSound && boomSound && impactSound;
 	}
 
 	void PlayEquipGust()
@@ -85,6 +89,17 @@ namespace FlightArmor::FlightAudio
 		}
 	}
 
+	void PlayImpact()
+	{
+		if (volume <= 0.0f) {
+			return;
+		}
+		if (!impactSound || !Play(impact, *impactSound, 0.92f)) {
+			logger::warn("Flight impact sound unavailable. Falling back to the boost sound.");
+			PlaySonicBoom();
+		}
+	}
+
 	void Tick(float a_dt)
 	{
 		if (boomCheckTime <= 0.0f) {
@@ -97,15 +112,30 @@ namespace FlightArmor::FlightAudio
 		}
 	}
 
-	void UpdateWind(float a_speedFraction, bool a_boosting, float a_dt)
+	void UpdateWind(float a_speedFraction, float a_dt)
 	{
-		if (!windSound || volume <= 0.0f || a_speedFraction < 0.03f) {
-			StopWind();
+		if (!windSound || volume <= 0.0f) {
 			return;
 		}
 
-		const float speed = std::clamp(a_speedFraction, 0.0f, 1.0f);
-		const float gain = speed * (a_boosting ? 0.95f : 0.60f);
+		const float target = 0.46f * std::clamp(a_speedFraction, 0.0f, 1.6f);
+		const float previous = windGain;
+		windGain += (target - windGain) * (1.0f - std::exp(-14.0f * a_dt));
+		if (target == 0.0f && windGain < 0.01f) {
+			StopWind();
+			return;
+		}
+		if (windActive && previous != windGain) {
+			for (auto& voice : wind) {
+				if (voice.IsValid()) {
+					voice.SetVolume(windGain * volume);
+				}
+			}
+		}
+		// Let the current voices fade out without starting another sample at rest.
+		if (target == 0.0f) {
+			return;
+		}
 		nextWindTime -= a_dt;
 		if (nextWindTime > 0.0f) {
 			return;
@@ -113,9 +143,9 @@ namespace FlightArmor::FlightAudio
 
 		// Short overlapping sounds run dry if the game stops updating the player.
 		auto& voice = wind[nextWindVoice];
-		if (Play(voice, *windSound, gain)) {
+		if (Play(voice, *windSound, windGain)) {
 			nextWindVoice = (nextWindVoice + 1) % wind.size();
-			nextWindTime = a_boosting ? 0.40f : 0.49f;
+			nextWindTime = 0.46f - 0.06f * std::clamp(a_speedFraction - 1.0f, 0.0f, 0.6f);
 			windActive = true;
 		} else {
 			if (!reportedWindFailure) {
@@ -134,6 +164,7 @@ namespace FlightArmor::FlightAudio
 			}
 			windActive = false;
 		}
+		windGain = 0.0f;
 		nextWindTime = 0.0f;
 	}
 
@@ -142,6 +173,7 @@ namespace FlightArmor::FlightAudio
 		StopWind();
 		Stop(gust);
 		Stop(boom);
+		Stop(impact);
 		boomCheckTime = 0.0f;
 	}
 }

@@ -543,10 +543,8 @@ namespace FlightArmor
 				if (boosting && !boostSprinting_) {
 					effects_.PlaySonicBoom(flightDirection);
 				}
-				FlightAudio::UpdateWind(airspeed / (cfg.baseSpeed * kBoostCruise), boosting, dt);
-				effects_.Update(*a_player, *controller, flightDirection, airspeed, boosting, dt);
+				effects_.Update(*a_player, *controller, flightDirection, airspeed, dt);
 			} else {
-				FlightAudio::StopWind();
 				effects_.UpdateIdle(*a_player, dt);
 			}
 			boostSprinting_ = boosting;

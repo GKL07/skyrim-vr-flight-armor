@@ -13,7 +13,7 @@ namespace FlightArmor
 		void PlaySonicBoom(const RE::NiPoint3& a_direction);
 		void Update(
 			RE::PlayerCharacter& a_player, RE::bhkCharacterController& a_controller,
-			const RE::NiPoint3& a_direction, float a_commandSpeed, bool a_boosting, float a_dt);
+			const RE::NiPoint3& a_direction, float a_commandSpeed, float a_dt);
 
 	private:
 		void ResetMotion();

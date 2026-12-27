@@ -95,6 +95,7 @@ FLIGHT_SOUNDS = (
     (LOCAL_MASTER_PREFIX | 0x804, "Wind"),
     (LOCAL_MASTER_PREFIX | 0x805, "Gust"),
     (LOCAL_MASTER_PREFIX | 0x806, "Boom"),
+    (LOCAL_MASTER_PREFIX | 0x807, "Impact"),
 )
 
 
@@ -236,7 +237,7 @@ def generate_esp_bytes() -> bytes:
         b"SOPM": [build_sound_output()],
     }
     num_records = sum(1 + len(records) for records in groups.values())
-    tes4 = build_tes4_header(num_records=num_records, next_object_id=0x807)
+    tes4 = build_tes4_header(num_records=num_records, next_object_id=0x808)
     return tes4 + b"".join(pack_top_grup(sig, records) for sig, records in groups.items())
 
 
@@ -295,7 +296,7 @@ def validate_esp_bytes(blob: bytes) -> None:
     hedr_ver, hedr_count, hedr_next_id = struct.unpack("<fiI", tes4_subs[b"HEDR"])
     assert abs(hedr_ver - PLUGIN_VERSION) < 1e-5, f"Unexpected HEDR version {hedr_ver}"
     assert hedr_count == 3 + len(FLIGHT_ITEMS) + len(FLIGHT_SOUNDS) + 1
-    assert hedr_next_id == 0x807, f"Unexpected nextObjectId {hedr_next_id:#x}"
+    assert hedr_next_id == 0x808, f"Unexpected nextObjectId {hedr_next_id:#x}"
     assert tes4_subs[b"MAST"] == b"Skyrim.esm\x00"
 
     found_records, offset = read_group(blob, offset, b"ARMO")

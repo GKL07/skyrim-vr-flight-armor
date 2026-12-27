@@ -43,6 +43,21 @@ def boom(duration, noise):
         yield envelope * (low_pressure + upper_pressure + crack + tail)
 
 
+def impact(duration, noise):
+    """A short pressure thump with a scattering of grit and a decaying rumble."""
+    rng = random.Random(23)
+    grains = [(rng.uniform(0.035, 0.38), rng.uniform(0.025, 0.085)) for _ in range(24)]
+    for i in range(round(RATE * duration)):
+        t = i / RATE
+        low, high = next(noise)
+        envelope = min(1.0, t / 0.002, (duration - t) / 0.07)
+        thump = math.sin(math.tau * 57.0 * t + 3.6 * (1.0 - math.exp(-135.0 * t)))
+        grit = sum(gain * math.exp(-185.0 * (t - start)) for start, gain in grains if t >= start)
+        crack = high * (0.24 * math.exp(-68.0 * t) + grit)
+        rumble = low * (0.85 * math.exp(-6.5 * t) + 0.22 * math.exp(-3.8 * t))
+        yield envelope * (0.36 * thump * math.exp(-13.0 * t) + crack + rumble)
+
+
 def write_sound(path, samples):
     with wave.open(str(path), "wb") as output:
         output.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
@@ -58,6 +73,7 @@ def main():
     write_sound(output / "Wind.wav", wind(0.62, noise_stream()))
     write_sound(output / "Gust.wav", wind(0.44, noise_stream(), gust=True))
     write_sound(output / "Boom.wav", boom(0.78, noise_stream()))
+    write_sound(output / "Impact.wav", impact(0.84, noise_stream()))
 
 
 if __name__ == "__main__":

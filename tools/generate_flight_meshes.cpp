@@ -47,25 +47,27 @@ namespace
 		}
 	};
 
-	Mesh MakeWind()
+	Mesh MakeWind(int seed)
 	{
 		Mesh mesh;
-		constexpr int streaks = 18;
+		constexpr int streaks = 12;
 		constexpr int rows = 9;
 		for (int streak = 0; streak < streaks; ++streak) {
 			const auto start = static_cast<std::uint16_t>(mesh.vertices.size());
-			const float angle = kTau * (streak + 0.37f * std::sin(streak * 3.1f)) / streaks;
-			const float radius = 52.0f + 8.0f * (streak % 5);
-			const float length = 156.0f + 19.0f * (streak % 7);
-			const float lead = 25.0f + 16.0f * (streak % 6);
+			const int n = streak + seed;
+			const float angle = kTau * (streak + 0.35f * std::sin(n * 4.17f)) / streaks;
+			const float radius = 72.0f + 9.0f * (n % 5);
+			const float length = 78.0f + 13.0f * (n % 7);
+			const float lead = 12.0f * (n % 6);
 			for (int row = 0; row < rows; ++row) {
 				const float t = static_cast<float>(row) / (rows - 1);
-				const float turn = angle + 0.12f * t * t;
-				const float radial = radius + 38.0f * t * t;
+				const float turn = angle + 0.035f * std::sin(n * 2.35f) * t * t;
+				const float radial = radius + 9.0f * t * t;
 				const float along = lead - length * t;
-				const float alpha = (0.68f + 0.075f * (streak % 4)) * std::max(0.0f, std::sin(0.5f * kTau * t));
+				const float taper = std::max(0.0f, std::sin(0.5f * kTau * t));
+				const float alpha = (0.24f + 0.045f * (n % 4)) * taper;
 				for (int edge = -1; edge <= 1; ++edge) {
-					const float width = edge * (4.5f + (streak % 3)) * (0.3f + 0.7f * t);
+					const float width = edge * (1.6f + 0.55f * (n % 3)) * (0.25f + 0.75f * taper);
 					mesh.AddVertex(
 						{ std::cos(turn) * radial - std::sin(turn) * width, along,
 						  std::sin(turn) * radial + std::cos(turn) * width },
@@ -78,7 +80,7 @@ namespace
 		return mesh;
 	}
 
-	Mesh MakeShockwave()
+	Mesh MakeShockwave(bool pressure)
 	{
 		Mesh mesh;
 		constexpr int segments = 96;
@@ -87,11 +89,11 @@ namespace
 		for (int segment = 0; segment <= segments; ++segment) {
 			const float angle = kTau * (segment % segments) / segments;
 			const float ripple = std::sin(7.0f * angle) * 2.5f + std::cos(13.0f * angle) * 1.8f;
-			const float brightness = 0.88f + 0.12f * std::cos(5.0f * angle);
+			const float brightness = 0.69f + 0.21f * std::cos(5.0f * angle) + 0.10f * std::sin(11.0f * angle);
 			for (std::size_t band = 0; band < widths.size(); ++band) {
-				const float radius = 39.0f + widths[band] + ripple;
+				const float radius = (pressure ? 2.0f : 39.0f) + widths[band] + ripple * (pressure ? 0.3f : 1.0f);
 				mesh.AddVertex(
-					{ std::cos(angle) * radius, 19.0f - widths[band] * 0.67f, std::sin(angle) * radius },
+					{ std::cos(angle) * radius, pressure ? 0.0f : 19.0f - widths[band] * 0.67f, std::sin(angle) * radius },
 					{ static_cast<float>(segment) / segments, widths[band] / widths.back() },
 					brightness * opacity[band]);
 			}
@@ -100,7 +102,43 @@ namespace
 		return mesh;
 	}
 
-	void WriteMesh(const std::filesystem::path& path, const Mesh& mesh)
+	Mesh MakeImpact()
+	{
+		Mesh mesh;
+		// Local +Y faces out of the struck surface. Keep the spray shallow so
+		// it expands along the wall even with the player's capsule up against it.
+		for (int i = 0; i < 112; ++i) {
+			const bool dust = i < 40;
+			const float angle = i * 2.399963f;
+			const float x = std::cos(angle);
+			const float z = std::sin(angle);
+			const float radius = 12.0f + (i * 37 % 83);
+			const float spread = dust ? 19.0f + i % 13 : 0.6f + 0.52f * (i % 4);
+			const float length = dust ? spread : 3.0f + (i % 12);
+			const float depth = 0.4f + 0.53f * (i % 8);
+			const float opacity = dust ? 0.19f : 0.76f;
+			const auto start = static_cast<std::uint16_t>(mesh.vertices.size());
+			for (int row = -1; row <= 1; ++row) {
+				for (int col = -1; col <= 1; ++col) {
+					const float along = radius + row * length;
+					mesh.AddVertex({ x * along - z * col * spread, depth, z * along + x * col * spread },
+						{ 0.5f * (col + 1), 0.5f * (row + 1) }, (row == 0 && col == 0) ? opacity : 0.0f);
+					auto& color = mesh.colors.back();
+					if (dust || i % 3) {
+						color.r = 0.87f;
+						color.g = 0.76f;
+						color.b = 0.63f;
+					} else {
+						color.r = color.g = color.b = 0.21f;
+					}
+				}
+			}
+			mesh.AddGrid(start, 3, 3);
+		}
+		return mesh;
+	}
+
+	void WriteMesh(const std::filesystem::path& path, const Mesh& mesh, bool depthTest = true)
 	{
 		NifFile nif;
 		nif.Create(NiVersion::getSSE());
@@ -117,10 +155,13 @@ namespace
 		std::string normal(kNormal);
 		nif.SetTextureSlot(shape, diffuse, 0);
 		nif.SetTextureSlot(shape, normal, 1);
-		shader->SetEmissiveColor({ 0.65f, 0.82f, 1.0f, 1.0f });
-		shader->SetEmissiveMultiple(0.9f);
+		shader->SetEmissiveColor({ 0.85f, 0.90f, 0.94f, 1.0f });
+		shader->SetEmissiveMultiple(0.52f);
 		shader->SetSpecularStrength(0.0f);
-		shader->shaderFlags1 = SLSF1_VERTEX_ALPHA | SLSF1_ZBUFFER_TEST | SLSF1_OWN_EMIT;
+		shader->shaderFlags1 = SLSF1_VERTEX_ALPHA | SLSF1_OWN_EMIT;
+		if (depthTest) {
+			shader->shaderFlags1 |= SLSF1_ZBUFFER_TEST;
+		}
 		shader->shaderFlags2 = SLSF2_VERTEX_COLORS | SLSF2_DOUBLE_SIDED;
 		auto alpha = std::make_unique<NiAlphaProperty>();
 		alpha->flags = 1 | (6 << 1) | (7 << 5);  // Blend source alpha over the scene.
@@ -177,8 +218,13 @@ int main(int argc, char** argv)
 		return 2;
 	}
 	const std::filesystem::path data = argv[1];
-	WriteMesh(data / "Meshes/SkyrimVRFlightArmor/Wind.nif", MakeWind());
-	WriteMesh(data / "Meshes/SkyrimVRFlightArmor/Shockwave.nif", MakeShockwave());
+	const auto meshes = data / "Meshes/SkyrimVRFlightArmor";
+	WriteMesh(meshes / "Wind.nif", MakeWind(0));
+	WriteMesh(meshes / "WindB.nif", MakeWind(17));
+	WriteMesh(meshes / "Shockwave.nif", MakeShockwave(false));
+	WriteMesh(meshes / "Impact.nif", MakeImpact());
+	// Only the brief close-contact pressure cue bypasses scene depth.
+	WriteMesh(meshes / "Pressure.nif", MakeShockwave(true), false);
 	WriteTexture(data / "Textures/SkyrimVRFlightArmor/White.dds", 0xFFFF);
 	WriteTexture(data / "Textures/SkyrimVRFlightArmor/FlatNormal.dds", 0x841F);
 }

@@ -10,12 +10,16 @@ import zipfile
 
 EFFECT_ASSETS = (
     "Meshes/SkyrimVRFlightArmor/Wind.nif",
+    "Meshes/SkyrimVRFlightArmor/WindB.nif",
     "Meshes/SkyrimVRFlightArmor/Shockwave.nif",
+    "Meshes/SkyrimVRFlightArmor/Impact.nif",
+    "Meshes/SkyrimVRFlightArmor/Pressure.nif",
     "Textures/SkyrimVRFlightArmor/White.dds",
     "Textures/SkyrimVRFlightArmor/FlatNormal.dds",
     "Sound/FX/SkyrimVRFlightArmor/Wind.wav",
     "Sound/FX/SkyrimVRFlightArmor/Gust.wav",
     "Sound/FX/SkyrimVRFlightArmor/Boom.wav",
+    "Sound/FX/SkyrimVRFlightArmor/Impact.wav",
 )
 
 REQUIRED_ENTRIES = {

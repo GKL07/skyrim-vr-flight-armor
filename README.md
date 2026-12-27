@@ -8,8 +8,8 @@ Smooth, native SKSEVR flight mod for **Skyrim VR** (built for FUS / VRIK / HIGGS
 - **Three items granted automatically on new game or save load:**
   - **Flight VR** — normal flight speed (`1x`)
   - **Flight VR x2** — double flight speed (`2x`)
-  - **Flight VR x5** — 5× flight speed, a short equip gust, and visible wind streaks around the player while moving. Sprinting engages an 8× boost with an expanding sonic-boom ring and stronger wind.
-  - **x5 impacts** — Hit a wall or NPC head-on at high speed to create a damaging shockwave. The shockwave damages a directly struck NPC and nearby visible hostiles, with damage falling off at distance. Essential and protected NPCs and followers are exempt.
+  - **Flight VR x5** — 5× flight speed, a short equip gust, and thin peripheral wind streaks that fade in as you accelerate and fade out as you stop. Sprinting engages an 8× boost with an expanding sonic-boom ring and stronger wind.
+  - **x5 impacts** — Hit a wall or NPC head-on at high speed to create a damaging shockwave with a short pressure ripple, a burst of dust and grit at the impact point, and a distinct thump. The shockwave damages a directly struck NPC and nearby visible hostiles, with damage falling off at distance. Essential and protected NPCs and followers are exempt.
   - All three use **Biped Slot 60** (invisible when worn, zero weight and armor rating). Equip one at a time.
 - **Crouch & Sprint support:**
   - **Crouching/Sneaking** (thumbstick, button, or physical VR crouch) slows flight down for precision hovering.

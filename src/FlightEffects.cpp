@@ -284,8 +284,9 @@ namespace FlightArmor
 	{
 		ResetMotion();
 		impactCooldown_ = std::max(0.0f, impactCooldown_ - a_dt);
+		FlightAudio::UpdateWind(0.0f, a_dt);
 		if (Config::Get().speedVisuals) {
-			visuals_.Update(a_player, 0.0f, false, a_dt);
+			visuals_.Update(a_player, 0.0f, a_dt);
 		}
 	}
 
@@ -300,7 +301,7 @@ namespace FlightArmor
 
 	void FlightEffects::Update(
 		RE::PlayerCharacter& a_player, RE::bhkCharacterController& a_controller, const RE::NiPoint3& a_direction,
-		float a_commandSpeed, bool a_boosting, float a_dt)
+		float a_commandSpeed, float a_dt)
 	{
 		const auto& cfg = Config::Get();
 		auto* cell = a_player.GetParentCell();
@@ -351,21 +352,22 @@ namespace FlightArmor
 					recentVelocity_ = {};
 					logger::info("Flight x5 impact at {:.1f} m/s (NPC={}).",
 						approachSpeed, static_cast<bool>(impact->target));
-					FlightAudio::PlaySonicBoom();
+					FlightAudio::PlayImpact();
 					if (cfg.speedVisuals) {
-						visuals_.StartImpact(impact->position, impact->normal);
+						visuals_.StartImpact(impact->position, impact->normal, a_direction);
 					}
 					QueueImpactDamage(a_player, *impact, power, a_direction);
 				}
 			}
 		}
 
+		// Drive wind from smoothed airspeed across the full cruise-to-sprint range.
+		const float strength = !impactLatched_ && a_commandSpeed >= 1.0f ?
+		                           std::clamp(a_commandSpeed / (cfg.baseSpeed * 5.0f), 0.0f, 1.6f) :
+		                           0.0f;
+		FlightAudio::UpdateWind(strength, a_dt);
 		if (cfg.speedVisuals) {
-			// Visuals follow flight input and velocity. They don't wait for a position sample.
-			const float strength = !impactLatched_ && a_commandSpeed >= 1.0f ?
-			                           std::clamp(a_commandSpeed / (cfg.baseSpeed * 5.0f), 0.1f, 1.0f) :
-			                           0.0f;
-			visuals_.Update(a_player, strength, a_boosting, a_dt);
+			visuals_.Update(a_player, strength, a_dt);
 		}
 	}
 }

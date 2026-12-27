@@ -11,8 +11,21 @@ namespace FlightArmor
 {
 	namespace
 	{
-		constexpr char kWindMesh[]{ "SkyrimVRFlightArmor\\Wind.nif" };
+		constexpr std::array kWindMeshes{ "SkyrimVRFlightArmor\\Wind.nif", "SkyrimVRFlightArmor\\WindB.nif" };
+		constexpr char kImpactMesh[]{ "SkyrimVRFlightArmor\\Impact.nif" };
+		constexpr char kPressureMesh[]{ "SkyrimVRFlightArmor\\Pressure.nif" };
 		constexpr char kWaveMesh[]{ "SkyrimVRFlightArmor\\Shockwave.nif" };
+
+		float SmoothStep(float a_t)
+		{
+			const float t = std::clamp(a_t, 0.0f, 1.0f);
+			return t * t * (3.0f - 2.0f * t);
+		}
+
+		float BurstAlpha(float a_t)
+		{
+			return SmoothStep(a_t / 0.08f) * SmoothStep((1.0f - a_t) / 0.84f);
+		}
 
 		RE::NiMatrix3 OrientEffect(const RE::NiPoint3& a_forward)
 		{
@@ -84,8 +97,9 @@ namespace FlightArmor
 		return true;
 	}
 
-	void FlightVisuals::Model::Place(RE::NiNode& a_parent, const RE::NiTransform& a_worldPose)
+	void FlightVisuals::Model::Place(RE::NiNode& a_parent, const RE::NiTransform& a_worldPose, float a_alpha)
 	{
+		node->UpdateMaterialAlpha(a_alpha, false);
 		node->local = a_parent.world.Invert() * a_worldPose;
 		const bool needsAttach = node->parent != &a_parent;
 		if (needsAttach) {
@@ -117,42 +131,85 @@ namespace FlightArmor
 		sonic_.active = true;
 	}
 
-	void FlightVisuals::StartImpact(const RE::NiPoint3& a_position, const RE::NiPoint3& a_normal)
+	void FlightVisuals::StartImpact(
+		const RE::NiPoint3& a_position, const RE::NiPoint3& a_normal, const RE::NiPoint3& a_approach)
 	{
 		impact_.position = a_position;
 		impact_.direction = a_normal;
+		approach_ = a_approach;
 		impact_.time = 0.0f;
 		impact_.active = true;
 	}
 
-	void FlightVisuals::DrawBurst(
-		Burst& a_burst, RE::NiNode& a_root, const RE::NiPoint3& a_eye, bool a_sonicBoom, float a_dt)
+	void FlightVisuals::DrawSonicBoom(RE::NiNode& a_root, const RE::NiPoint3& a_eye, float a_dt)
 	{
-		constexpr float duration = 0.70f;
-		if (!a_burst.active) {
+		if (!sonic_.active) {
 			return;
 		}
-		if (a_burst.time >= duration || !a_burst.model.Load(kWaveMesh)) {
-			a_burst.model.Detach();
-			a_burst.active = false;
+		const float t = sonic_.time / 0.64f;
+		if (t >= 1.0f || !sonic_.model.Load(kWaveMesh)) {
+			sonic_.model.Detach();
+			sonic_.active = false;
 			return;
 		}
-		const float t = a_burst.time / duration;
-		const float expansion = 1.0f - (1.0f - t) * (1.0f - t);
+		const float expansion = t * (2.0f - t);
 		RE::NiTransform pose;
-		pose.rotate = OrientEffect(a_burst.direction);
-		pose.translate = a_sonicBoom ?
-		                     a_eye + a_burst.direction * (135.0f + 155.0f * expansion) :
-		                     a_burst.position + a_burst.direction * (24.0f + 78.0f * expansion);
-		pose.scale = 0.56f + (a_sonicBoom ? 1.38f : 1.92f) * expansion;
-		a_burst.model.Place(a_root, pose);
-		if (a_burst.time == 0.0f) {
-			logger::info("Flight {} visual attached to world scene.", a_sonicBoom ? "sonic boom" : "impact");
-		}
-		a_burst.time += a_dt;
+		pose.rotate = OrientEffect(sonic_.direction);
+		pose.translate = a_eye + sonic_.direction * (135.0f + 155.0f * expansion);
+		pose.scale = 0.56f + 1.38f * expansion;
+		sonic_.model.Place(a_root, pose, 0.48f * BurstAlpha(t));
+		sonic_.time += a_dt;
 	}
 
-	void FlightVisuals::Update(RE::PlayerCharacter& a_player, float a_windStrength, bool a_boosting, float a_dt)
+	void FlightVisuals::DrawImpact(RE::NiNode& a_root, const RE::NiPoint3& a_eye, float a_dt)
+	{
+		if (!impact_.active) {
+			return;
+		}
+		const float t = impact_.time / 0.90f;
+		if (t >= 1.0f) {
+			impact_.model.Detach();
+			pressure_.Detach();
+			impact_.active = false;
+			return;
+		}
+
+		// Spread along the contact plane. The old ring travelled out of the
+		// surface by up to 102 units, often crossing behind the headset.
+		if (impact_.model.Load(kImpactMesh)) {
+			RE::NiTransform dust;
+			dust.rotate = OrientEffect(impact_.direction);
+			dust.translate = impact_.position + impact_.direction * 2.0f;
+			dust.translate.z -= 24.0f * t * t;
+			dust.scale = 0.09f + 1.27f * t * (2.0f - t);
+			impact_.model.Place(a_root, dust, BurstAlpha(t));
+		}
+
+		// A contact can be below the player's eyes or inside the VR near plane.
+		// Anchor the initial compression front once along the incoming velocity.
+		// It has its own comfortable stereo depth and never tracks head turns.
+		const float pulse = impact_.time / 0.46f;
+		if (pulse < 1.0f && pressure_.Load(kPressureMesh)) {
+			if (impact_.time == 0.0f) {
+				pressureOrigin_ = a_eye + approach_ * 112.0f;
+			}
+			RE::NiTransform wave;
+			wave.rotate = OrientEffect(approach_);
+			wave.translate = pressureOrigin_;
+			wave.scale = 0.18f + 2.2f * pulse * (2.0f - pulse);
+			pressure_.Place(a_root, wave, 0.64f * BurstAlpha(pulse));
+		} else {
+			pressure_.Detach();
+		}
+		if (impact_.time == 0.0f) {
+			logger::info("Flight impact burst (surface={}, pressure={}, eye to contact plane={:.1f} units).",
+				static_cast<bool>(impact_.model.node), static_cast<bool>(pressure_.node),
+				(a_eye - impact_.position).Dot(impact_.direction));
+		}
+		impact_.time += a_dt;
+	}
+
+	void FlightVisuals::Update(RE::PlayerCharacter& a_player, float a_windStrength, float a_dt)
 	{
 		auto* root = GetCellRoot(a_player);
 		const auto* view = GetView(a_player);
@@ -164,21 +221,23 @@ namespace FlightArmor
 		const auto playerCenter = a_player.GetPosition() + RE::NiPoint3{ 0.0f, 0.0f, 105.0f };
 		const auto eye = (view->world.translate - playerCenter).SqrLength() < 480.0f * 480.0f ?
 		                     view->world.translate : playerCenter;
-		if (a_windStrength > 0.0f) {
-			// Two staggered passes keep the streaks flowing past the player in world space.
-			windPhase_ = std::fmod(windPhase_ + a_dt * (1.45f + a_windStrength * 2.1f), 1.0f);
+		const float rate = a_windStrength > windStrength_ ? 10.0f : 14.0f;
+		windStrength_ += (a_windStrength - windStrength_) * (1.0f - std::exp(-rate * a_dt));
+		if (windStrength_ > 0.02f) {
+			// The two passes fade through each other before either one wraps.
+			windPhase_ = std::fmod(windPhase_ + a_dt * (0.75f + windStrength_ * 1.65f), 1.0f);
 			bool drawn = false;
 			for (std::size_t i = 0; i < wind_.size(); ++i) {
 				auto& layer = wind_[i];
-				if (!layer.Load(kWindMesh)) {
+				if (!layer.Load(kWindMeshes[i])) {
 					continue;
 				}
 				const float phase = std::fmod(windPhase_ + 0.5f * static_cast<float>(i), 1.0f);
 				RE::NiTransform pose;
 				pose.rotate = view->world.rotate;
-				pose.translate = eye + pose.rotate * RE::NiPoint3{ 0.0f, 236.0f - 146.0f * phase, 0.0f };
-				pose.scale = (a_boosting ? 1.15f : 1.0f) * (0.82f + phase * 0.18f);
-				layer.Place(*root, pose);
+				pose.translate = eye + pose.rotate * RE::NiPoint3{ 0.0f, 212.0f - 192.0f * phase, 0.0f };
+				const float fade = SmoothStep(phase * 2.0f) * SmoothStep((1.0f - phase) * 2.0f);
+				layer.Place(*root, pose, fade * 0.61f * windStrength_);
 				drawn = true;
 			}
 			if (drawn && !windVisible_) {
@@ -193,8 +252,8 @@ namespace FlightArmor
 			windVisible_ = false;
 		}
 
-		DrawBurst(sonic_, *root, eye, true, a_dt);
-		DrawBurst(impact_, *root, eye, false, a_dt);
+		DrawSonicBoom(*root, eye, a_dt);
+		DrawImpact(*root, eye, a_dt);
 	}
 
 	void FlightVisuals::Reset()
@@ -204,9 +263,11 @@ namespace FlightArmor
 		}
 		sonic_.model.Detach();
 		impact_.model.Detach();
+		pressure_.Detach();
 		sonic_.active = false;
 		impact_.active = false;
 		windVisible_ = false;
 		windPhase_ = 0.0f;
+		windStrength_ = 0.0f;
 	}
 }
